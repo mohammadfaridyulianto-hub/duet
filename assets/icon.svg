@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="duetGrad" x1="120" y1="120" x2="392" y2="392" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#5EEAD4"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="#0A1115"/>
+  <path d="M148 128 H252 C332 128 384 180 384 256 C384 332 332 384 252 384 H148 V276" stroke="url(#duetGrad)" stroke-width="38" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="252" cy="256" r="76" stroke="url(#duetGrad)" stroke-width="34"/>
+  <path d="M148 128 V236" stroke="#10B981" stroke-width="38" stroke-linecap="round"/>
+</svg>
