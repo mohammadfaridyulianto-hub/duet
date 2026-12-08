@@ -20,12 +20,12 @@ const MONTH_SHORT_ID = [
 ];
 
 const TYPE_INFO = {
-  income:      { label: 'Pemasukan',         badge: 'badge-emerald', color: 'var(--emerald)', sign: '+' },
-  expense:     { label: 'Pengeluaran Hidup', badge: 'badge-coral',   color: 'var(--coral)',   sign: '-' },
-  installment: { label: 'Cicilan',           badge: 'badge-amber',   color: 'var(--amber)',   sign: '-' },
-  emergency:   { label: 'Dana Ketenangan',   badge: 'badge-cyan',    color: 'var(--cyan)',    sign: '-' },
-  investment:  { label: 'Investasi',         badge: 'badge-emerald', color: 'var(--emerald)', sign: '-' },
-  saving:      { label: 'Tabungan Tujuan',   badge: 'badge-sky',     color: 'var(--sky)',     sign: '-' }
+  income:      { label: 'Pendapatan',            badge: 'badge-emerald', color: 'var(--emerald)', sign: '+' },
+  expense:     { label: 'Pengeluaran & Tagihan', badge: 'badge-coral',   color: 'var(--coral)',   sign: '-' },
+  installment: { label: 'Cicilan',               badge: 'badge-amber',   color: 'var(--amber)',   sign: '-' },
+  emergency:   { label: 'Dana Ketenangan',       badge: 'badge-cyan',    color: 'var(--cyan)',    sign: '-' },
+  investment:  { label: 'Investasi',             badge: 'badge-emerald', color: 'var(--emerald)', sign: '-' },
+  saving:      { label: 'Tabungan',              badge: 'badge-sky',     color: 'var(--sky)',     sign: '-' }
 };
 
 const CATEGORY_PRESETS = {
@@ -267,6 +267,7 @@ let config = loadConfig();
 let activeView = 'cockpit';
 let currentMonth = getTodayStr().slice(0, 7);
 let selectedTxType = 'expense';
+let homeTxFilter = 'all';
 let localBridgeAvailable = false;
 let deferredPwaPrompt = null;
 let syncInFlight = false;
@@ -676,11 +677,11 @@ function updateHeaderForView() {
   const mLong = formatMonthLong(currentMonth);
 
   const titles = {
-    cockpit:      ['LAPORAN KEUANGAN BULANAN', `Cockpit ${mLong}`],
-    installments: ['FITUR KHUSUS KEWAJIBAN & TENOR', `Manajemen Cicilan (${mLong})`],
-    transactions: ['CATATAN HARIAN & FILTER', `Buku Transaksi ${mLong}`],
-    goals:        ['ASET & CADANGAN PRIBADI', 'Dana Ketenangan, Investasi & Tabungan'],
-    settings:     ['SINKRONISASI CLOUD & PERANGKAT', 'Database Google Sheets & Aplikasi PWA']
+    cockpit:      ['RINGKASAN KEUANGAN BULANAN', `Beranda ${mLong}`],
+    installments: ['KEWAJIBAN & PROGRES TENOR', `Cicilan (${mLong})`],
+    transactions: ['CATATAN KELUAR-MASUK & FILTER', `Daftar Transaksi ${mLong}`],
+    goals:        ['TABUNGAN, DANA KETENANGAN & INVESTASI', 'Tabungan & Aset'],
+    settings:     ['SINKRONISASI CLOUD & PERANGKAT', 'Sync Google Sheets & Aplikasi PWA']
   };
   const [ey, hd] = titles[activeView] || titles.cockpit;
   if (eyebrow) eyebrow.textContent = ey;
@@ -846,11 +847,11 @@ function renderFiveBucketRing(metrics) {
     : Math.max(1, metrics.outLivingAndDebt + metrics.futureAlloc);
 
   const segments = [
-    { label: 'Biaya Hidup',     val: metrics.expense,     color: 'var(--coral)' },
-    { label: 'Cicilan',         val: metrics.installment, color: 'var(--amber)' },
-    { label: 'Investasi',       val: metrics.investment,  color: 'var(--emerald)' },
-    { label: 'Dana Ketenangan', val: metrics.emergency,   color: 'var(--cyan)' },
-    { label: 'Tabungan',        val: metrics.saving,      color: 'var(--sky)' }
+    { label: 'Pengeluaran & Tagihan', val: metrics.expense,     color: 'var(--coral)' },
+    { label: 'Cicilan',               val: metrics.installment, color: 'var(--amber)' },
+    { label: 'Investasi',             val: metrics.investment,  color: 'var(--emerald)' },
+    { label: 'Dana Ketenangan',       val: metrics.emergency,   color: 'var(--cyan)' },
+    { label: 'Tabungan',              val: metrics.saving,      color: 'var(--sky)' }
   ];
 
   // SVG Donut with r = 15.9155 (circumference = 100)
@@ -874,7 +875,7 @@ function renderFiveBucketRing(metrics) {
       </svg>
       <div style="position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; pointer-events:none;">
         <span class="num" style="font-size:0.96rem; font-weight:800;">${usedPct}%</span>
-        <span style="font-size:0.66rem; color:var(--text-muted);">Teralokasi</span>
+        <span style="font-size:0.66rem; color:var(--text-muted);">Terpakai</span>
       </div>
     </div>
     <div class="ring-legend">
@@ -893,22 +894,52 @@ function renderFiveBucketRing(metrics) {
   `;
 }
 
+function renderHomeTxList(metrics) {
+  const recentBox = document.getElementById('cockpitRecentTxList');
+  if (!recentBox) return;
+
+  const filtered = metrics.txs.filter(t => {
+    if (homeTxFilter === 'all') return true;
+    if (homeTxFilter === 'saving_all') return ['saving', 'emergency', 'investment'].includes(t.type);
+    return t.type === homeTxFilter;
+  });
+
+  const shown = filtered.slice(0, 8);
+  if (shown.length === 0) {
+    recentBox.innerHTML = `<div style="padding:1.1rem 0; font-size:0.8rem; color:var(--text-muted); text-align:center;">Belum ada transaksi untuk kategori ini pada ${esc(formatMonthLong(currentMonth))}.</div>`;
+    return;
+  }
+
+  recentBox.innerHTML = shown.map(t => {
+    const info = TYPE_INFO[t.type] || TYPE_INFO.expense;
+    return `
+      <div class="tx-row-item" style="cursor:pointer;" data-home-edit-tx="${esc(t.id)}" title="Klik untuk edit transaksi">
+        <div style="min-width:0;">
+          <div style="font-size:0.84rem; font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(t.category)}</div>
+          <div style="font-size:0.74rem; color:var(--text-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+            <span class="num">${esc(t.date)}</span> • ${esc(info.label)} • ${esc(t.wallet || 'Rekening')}${t.note ? ` • ${esc(t.note)}` : ''}
+          </div>
+        </div>
+        <div class="num" style="font-size:0.86rem; font-weight:700; color:${info.color}; white-space:nowrap;">
+          ${info.sign}${esc(rp(t.amount))}
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  recentBox.querySelectorAll('[data-home-edit-tx]').forEach(row => {
+    row.addEventListener('click', () => openTxModal({ editId: row.dataset.homeEditTx }));
+  });
+}
+
 function renderCockpit(metrics, goalData) {
-  const incomeCount = metrics.txs.filter(t => t.type === 'income').length;
-  document.getElementById('kpiIncomeCount').textContent = `${incomeCount} masuk`;
-  document.getElementById('kpiIncomeVal').textContent = rp(metrics.income);
+  const dueInst = state.installments.filter(i => i.paidTenor < i.totalTenor || isInstallmentPaidInMonth(i, currentMonth));
+  const paidInstCount = dueInst.filter(i => isInstallmentPaidInMonth(i, currentMonth)).length;
 
-  const outPct = metrics.income > 0 ? Math.round((metrics.outLivingAndDebt / metrics.income) * 100) : 0;
-  document.getElementById('kpiOutPct').textContent = `${outPct}%`;
-  document.getElementById('kpiOutVal').textContent = rp(metrics.outLivingAndDebt);
-  document.getElementById('kpiOutFoot').textContent = `Hidup ${rpShort(metrics.expense)} • Cicilan ${rpShort(metrics.installment)}`;
-
-  document.getElementById('kpiFuturePct').textContent = `${metrics.savingRate}%`;
-  document.getElementById('kpiFutureVal').textContent = rp(metrics.futureAlloc);
-
+  // 1. HERO CARD: TOTAL SISA PENGELUARAN
   const balEl = document.getElementById('kpiBalanceVal');
   balEl.textContent = rp(metrics.netBalance);
-  balEl.style.color = metrics.netBalance >= 0 ? 'var(--text-primary)' : 'var(--coral)';
+  balEl.style.color = metrics.netBalance >= 0 ? 'var(--emerald)' : 'var(--coral)';
 
   const totalDays = daysInMonth(currentMonth);
   const todayStr = getTodayStr();
@@ -918,15 +949,63 @@ function renderCockpit(metrics, goalData) {
   const dailySafe = metrics.netBalance > 0 ? Math.floor(metrics.netBalance / remDays) : 0;
   const safeBadge = document.getElementById('kpiDailySafeBadge');
   safeBadge.className = metrics.netBalance >= 0 ? 'badge badge-emerald' : 'badge badge-coral';
-  safeBadge.textContent = metrics.netBalance >= 0 ? 'Surplus' : 'Defisit';
-  document.getElementById('kpiBalanceFoot').textContent = metrics.netBalance > 0
-    ? `≈ ${rpShort(dailySafe)} / hari sisa bulan ini`
-    : 'Pengeluaran melebihi pemasukan bulan ini';
+  safeBadge.textContent = metrics.netBalance >= 0 ? 'Aman • Surplus' : 'Defisit';
 
+  const totalOutAll = metrics.expense + metrics.installment + metrics.futureAlloc;
+  document.getElementById('kpiBalanceFoot').textContent = metrics.income === 0 && totalOutAll === 0
+    ? 'Belum ada transaksi bulan ini — klik + Pendapatan atau + Pengeluaran untuk mulai.'
+    : metrics.netBalance >= 0
+      ? `Sisa anggaran aman ≈ ${rpShort(dailySafe)} / hari • Terpakai ${rpShort(totalOutAll)} dari ${rpShort(metrics.income)}`
+      : `Melebihi pendapatan sebesar ${rpShort(Math.abs(metrics.netBalance))} bulan ini`;
+
+  // Stacked Proportion Bar
+  const baseMeter = Math.max(1, metrics.income > 0 ? metrics.income : totalOutAll);
+  const expW = Math.min(100, (metrics.expense / baseMeter) * 100);
+  const instW = Math.min(100 - expW, (metrics.installment / baseMeter) * 100);
+  const savW = Math.min(100 - expW - instW, (metrics.futureAlloc / baseMeter) * 100);
+  const remW = metrics.netBalance > 0 && metrics.income > 0 ? Math.max(0, 100 - expW - instW - savW) : 0;
+
+  const setW = (id, w) => { const el = document.getElementById(id); if (el) el.style.width = `${w.toFixed(1)}%`; };
+  setW('meterSegExpense', expW);
+  setW('meterSegInstallment', instW);
+  setW('meterSegSaving', savW);
+  setW('meterSegRemain', remW);
+
+  const usedPctAll = metrics.income > 0 ? Math.round((totalOutAll / metrics.income) * 100) : 0;
+  const heroUsedEl = document.getElementById('heroUsedSummary');
+  if (heroUsedEl) {
+    heroUsedEl.textContent = metrics.income > 0
+      ? `${usedPctAll}% terpakai • ${Math.max(0, 100 - usedPctAll)}% tersisa`
+      : 'Catat pendapatan untuk hitung rasio';
+  }
+
+  // 2. FOUR CORE KPI CARDS: PENDAPATAN | PENGELUARAN & TAGIHAN | CICILAN | TABUNGAN
+  const incomeCount = metrics.txs.filter(t => t.type === 'income').length;
+  document.getElementById('kpiIncomeCount').textContent = `${incomeCount} masuk`;
+  document.getElementById('kpiIncomeVal').textContent = rp(metrics.income);
+
+  const expCount = metrics.txs.filter(t => t.type === 'expense').length;
+  const expPct = metrics.income > 0 ? Math.round((metrics.expense / metrics.income) * 100) : 0;
+  document.getElementById('kpiExpensePct').textContent = `${expPct}%`;
+  document.getElementById('kpiExpenseVal').textContent = rp(metrics.expense);
+  document.getElementById('kpiExpenseFoot').textContent = expCount > 0
+    ? `${expCount} transaksi belanja & tagihan`
+    : 'Belum ada pengeluaran bulan ini';
+
+  document.getElementById('kpiInstallmentBadge').textContent = `${paidInstCount}/${dueInst.length} lunas`;
+  document.getElementById('kpiInstallmentVal').textContent = rp(metrics.installment);
+  document.getElementById('kpiInstallmentFoot').textContent = dueInst.length > 0
+    ? `Komitmen ${rpShort(metrics.monthlyDebtCommitment)}/bln`
+    : 'Tidak ada cicilan aktif';
+
+  document.getElementById('kpiSavingPct').textContent = `${metrics.savingRate}%`;
+  document.getElementById('kpiSavingVal').textContent = rp(metrics.futureAlloc);
+  document.getElementById('kpiSavingFoot').textContent = `Tabungan ${rpShort(metrics.saving)} • Darurat ${rpShort(metrics.emergency)} • Inv ${rpShort(metrics.investment)}`;
+
+  // 3. CHARTS & MINI TRACKERS
   renderBurnRateSvg(metrics);
   renderFiveBucketRing(metrics);
 
-  // 4 Mini Trackers Strip (Ketenangan, Investasi, Tabungan, Cicilan)
   const emgTarget = state.goals.filter(g => g.type === 'emergency').reduce((s, g) => s + (Number(g.targetAmount) || 0), 0) || 36000000;
   const invTarget = state.goals.filter(g => g.type === 'investment').reduce((s, g) => s + (Number(g.targetAmount) || 0), 0) || 50000000;
   const savTarget = state.goals.filter(g => g.type === 'saving').reduce((s, g) => s + (Number(g.targetAmount) || 0), 0) || 15000000;
@@ -937,9 +1016,6 @@ function renderCockpit(metrics, goalData) {
 
   const monthlyEssential = Math.max(1000000, metrics.outLivingAndDebt || 5500000);
   const runwayMonths = (goalData.emergencyTotal / monthlyEssential).toFixed(1);
-
-  const dueInst = state.installments.filter(i => i.paidTenor < i.totalTenor || isInstallmentPaidInMonth(i, currentMonth));
-  const paidInstCount = dueInst.filter(i => isInstallmentPaidInMonth(i, currentMonth)).length;
   const instPct = dueInst.length > 0 ? Math.round((paidInstCount / dueInst.length) * 100) : 100;
 
   document.getElementById('cockpitMiniTrackers').innerHTML = `
@@ -988,7 +1064,7 @@ function renderCockpit(metrics, goalData) {
     el.addEventListener('click', () => switchView(el.dataset.goto));
   });
 
-  // Cockpit Installment Preview
+  // 4. CICILAN BULAN INI PREVIEW
   const instPreviewBox = document.getElementById('cockpitInstallmentPreview');
   if (dueInst.length === 0) {
     instPreviewBox.innerHTML = `<div style="padding:1rem 0; font-size:0.8rem; color:var(--text-muted); text-align:center;">Tidak ada kontrak cicilan aktif. Klik <strong>+ Cicilan</strong> untuk mencatat cicilan baru.</div>`;
@@ -998,7 +1074,7 @@ function renderCockpit(metrics, goalData) {
       const pb = isInstallmentPaidInMonth(b, currentMonth) ? 1 : 0;
       return pa - pb || (a.dueDay - b.dueDay);
     });
-    instPreviewBox.innerHTML = sorted.slice(0, 4).map(inst => {
+    instPreviewBox.innerHTML = sorted.slice(0, 5).map(inst => {
       const paid = isInstallmentPaidInMonth(inst, currentMonth);
       return `
         <div class="tx-row-item">
@@ -1024,29 +1100,8 @@ function renderCockpit(metrics, goalData) {
     });
   }
 
-  // Recent Transactions Preview
-  const recentBox = document.getElementById('cockpitRecentTxList');
-  const recent = metrics.txs.slice(0, 5);
-  if (recent.length === 0) {
-    recentBox.innerHTML = `<div style="padding:1rem 0; font-size:0.8rem; color:var(--text-muted); text-align:center;">Belum ada transaksi pada ${esc(formatMonthLong(currentMonth))}.</div>`;
-  } else {
-    recentBox.innerHTML = recent.map(t => {
-      const info = TYPE_INFO[t.type] || TYPE_INFO.expense;
-      return `
-        <div class="tx-row-item">
-          <div style="min-width:0;">
-            <div style="font-size:0.84rem; font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${esc(t.category)}</div>
-            <div style="font-size:0.74rem; color:var(--text-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
-              <span class="num">${esc(t.date)}</span> • ${esc(info.label)} • ${esc(t.wallet || 'Rekening')}
-            </div>
-          </div>
-          <div class="num" style="font-size:0.86rem; font-weight:700; color:${info.color}; white-space:nowrap;">
-            ${info.sign}${esc(rp(t.amount))}
-          </div>
-        </div>
-      `;
-    }).join('');
-  }
+  // 5. DAFTAR TRANSAKSI (FILTERABLE)
+  renderHomeTxList(metrics);
 }
 
 /* ==========================================================================
@@ -1495,12 +1550,14 @@ function renderSheetConnectionMeta() {
   }
 
   if (idCodeEl) {
-    if (config.spreadsheetId) {
-      idCodeEl.textContent = `Terhubung (ID: ${config.spreadsheetId})`;
+    if (config.gasUrl && config.spreadsheetId) {
+      idCodeEl.textContent = `Terhubung Cloud (ID: ${config.spreadsheetId})`;
     } else if (config.gasUrl) {
       idCodeEl.textContent = 'URL Apps Script tersimpan — Klik Tarik/Kirim Data untuk verifikasi';
+    } else if (config.spreadsheetId) {
+      idCodeEl.textContent = 'Link Sheet tersimpan — Tempelkan URL Web App Apps Script di bawah untuk aktifkan Sync';
     } else {
-      idCodeEl.textContent = 'Mode Lokal Perangkat — Hubungkan Google Sheets milikmu di bawah';
+      idCodeEl.textContent = 'Mode Lokal Perangkat (Langsung Pakai) — Sync Google Sheets bersifat opsional';
     }
   }
 }
@@ -1915,10 +1972,34 @@ async function initApp() {
   document.getElementById('desktopMonthSelect').addEventListener('change', (e) => onMonthChange(e.target.value));
   document.getElementById('mobileMonthSelect').addEventListener('change', (e) => onMonthChange(e.target.value));
 
-  // Top & Floating buttons
+  // Top, Hero & Floating buttons
   document.getElementById('quickAddTxTopBtn').addEventListener('click', () => openTxModal());
   document.getElementById('addTxFromLedgerBtn').addEventListener('click', () => openTxModal());
   document.getElementById('mobileFabAddTx').addEventListener('click', () => openTxModal());
+  document.getElementById('heroQuickIncomeBtn').addEventListener('click', () => openTxModal({ presetType: 'income' }));
+  document.getElementById('heroQuickExpenseBtn').addEventListener('click', () => openTxModal({ presetType: 'expense' }));
+
+  // Clickable 4 Core KPI Cards on Beranda
+  document.getElementById('cardKpiIncome').addEventListener('click', () => openTxModal({ presetType: 'income' }));
+  document.getElementById('cardKpiExpense').addEventListener('click', () => {
+    document.getElementById('txFilterType').value = 'expense';
+    switchView('transactions');
+    renderAll();
+  });
+  document.getElementById('cardKpiInstallment').addEventListener('click', () => switchView('installments'));
+  document.getElementById('cardKpiSaving').addEventListener('click', () => switchView('goals'));
+
+  // Quick Filter Pills for Daftar Transaksi on Beranda
+  document.querySelectorAll('#homeTxFilterPills .filter-pill').forEach(pill => {
+    pill.addEventListener('click', () => {
+      homeTxFilter = pill.dataset.homeFilter || 'all';
+      document.querySelectorAll('#homeTxFilterPills .filter-pill').forEach(p => {
+        p.classList.toggle('active', p === pill);
+      });
+      renderHomeTxList(computeMonthMetrics(currentMonth));
+    });
+  });
+
   document.getElementById('quickAddCicilanTopBtn').addEventListener('click', () => {
     switchView('installments');
     openInstModal();

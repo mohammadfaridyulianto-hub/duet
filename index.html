@@ -60,28 +60,28 @@
 
         <nav class="rail-nav" role="navigation">
           <button type="button" class="nav-item active" data-view="cockpit" id="navBtnCockpit">
-            <span class="nav-item-left"><span>⚡</span><span>Cockpit Bulanan</span></span>
+            <span class="nav-item-left"><span>⚡</span><span>Beranda</span></span>
             <span class="nav-badge num" id="navBadgeMonth">Des '26</span>
           </button>
 
           <button type="button" class="nav-item" data-view="installments" id="navBtnInstallments">
-            <span class="nav-item-left"><span>🗓️</span><span>Manajemen Cicilan</span></span>
+            <span class="nav-item-left"><span>🗓️</span><span>Cicilan</span></span>
             <span class="nav-badge warn num" id="navBadgeInstallments">0/0</span>
           </button>
 
           <button type="button" class="nav-item" data-view="transactions" id="navBtnTransactions">
-            <span class="nav-item-left"><span>📒</span><span>Buku Transaksi</span></span>
+            <span class="nav-item-left"><span>📒</span><span>Daftar Transaksi</span></span>
             <span class="nav-badge num" id="navBadgeTxCount">0</span>
           </button>
 
           <button type="button" class="nav-item" data-view="goals" id="navBtnGoals">
-            <span class="nav-item-left"><span>🛡️</span><span>Pos Masa Depan</span></span>
+            <span class="nav-item-left"><span>🏦</span><span>Tabungan &amp; Aset</span></span>
             <span class="nav-badge num" id="navBadgeGoalsPct">0%</span>
           </button>
 
           <button type="button" class="nav-item" data-view="settings" id="navBtnSettings">
-            <span class="nav-item-left"><span>🔗</span><span>Sheets &amp; PWA</span></span>
-            <span class="nav-badge" id="navBadgeSyncMode">Live</span>
+            <span class="nav-item-left"><span>🔗</span><span>Sync &amp; PWA</span></span>
+            <span class="nav-badge" id="navBadgeSyncMode">Lokal</span>
           </button>
         </nav>
 
@@ -136,55 +136,121 @@
       </div>
 
       <!-- ==================================================================
-           VIEW 1: COCKPIT BULANAN (OVERVIEW)
+           VIEW 1: BERANDA / RINGKASAN BULANAN (OPTIMAL PC & MOBILE UX)
            ================================================================== -->
-      <section id="view-cockpit" class="view-section active" aria-label="Cockpit Bulanan">
-        <!-- 4 Executive KPIs -->
-        <div class="kpi-grid">
-          <div class="kpi-card">
-            <div class="kpi-label">
-              <span>Total Pemasukan</span>
-              <span class="badge badge-emerald" id="kpiIncomeCount">0 masuk</span>
+      <section id="view-cockpit" class="view-section active" aria-label="Beranda Ringkasan Bulanan">
+        <!-- HERO CARD: TOTAL SISA PENGELUARAN -->
+        <div class="hero-balance-card">
+          <div class="hero-balance-top">
+            <div>
+              <div class="hero-balance-label">
+                <span>Total Sisa Pengeluaran</span>
+                <span class="badge badge-emerald" id="kpiDailySafeBadge">Surplus</span>
+              </div>
+              <div class="hero-balance-amount num" id="kpiBalanceVal">Rp 0</div>
+              <div class="hero-balance-formula num" id="kpiBalanceFoot">
+                Pendapatan dikurangi Pengeluaran &amp; Tagihan, Cicilan, dan Tabungan bulan ini
+              </div>
             </div>
-            <div class="kpi-value num" id="kpiIncomeVal" style="color:var(--emerald);">Rp 0</div>
-            <div class="kpi-foot" id="kpiIncomeFoot">Seluruh pemasukan bulan aktif</div>
+
+            <div class="hero-balance-actions">
+              <button type="button" class="btn btn-secondary btn-sm" id="heroQuickIncomeBtn">+ Pendapatan</button>
+              <button type="button" class="btn btn-primary btn-sm" id="heroQuickExpenseBtn">+ Pengeluaran</button>
+            </div>
           </div>
 
-          <div class="kpi-card">
-            <div class="kpi-label">
-              <span>Hidup &amp; Cicilan</span>
-              <span class="badge badge-coral" id="kpiOutPct">0%</span>
+          <div>
+            <div class="hero-meter-track" id="heroMeterTrack" aria-label="Proporsi pemakaian pendapatan bulan ini">
+              <div class="hero-meter-seg" id="meterSegExpense" style="width:0%; background:var(--coral);"></div>
+              <div class="hero-meter-seg" id="meterSegInstallment" style="width:0%; background:var(--amber);"></div>
+              <div class="hero-meter-seg" id="meterSegSaving" style="width:0%; background:var(--cyan);"></div>
+              <div class="hero-meter-seg" id="meterSegRemain" style="width:0%; background:var(--emerald);"></div>
             </div>
-            <div class="kpi-value num" id="kpiOutVal">Rp 0</div>
-            <div class="kpi-foot num" id="kpiOutFoot">Hidup Rp 0 • Cicilan Rp 0</div>
-          </div>
-
-          <div class="kpi-card">
-            <div class="kpi-label">
-              <span>Alokasi Masa Depan</span>
-              <span class="badge badge-cyan" id="kpiFuturePct">0%</span>
+            <div class="hero-meter-legend" id="heroMeterLegend" style="margin-top:0.45rem;">
+              <span>Proporsi terhadap pendapatan bulan ini</span>
+              <span class="num" id="heroUsedSummary">0% teralokasi</span>
             </div>
-            <div class="kpi-value num" id="kpiFutureVal" style="color:var(--cyan);">Rp 0</div>
-            <div class="kpi-foot">Ketenangan + Investasi + Tabungan</div>
-          </div>
-
-          <div class="kpi-card">
-            <div class="kpi-label">
-              <span>Sisa Cashflow Aman</span>
-              <span class="badge badge-neutral" id="kpiDailySafeBadge">Aman</span>
-            </div>
-            <div class="kpi-value num" id="kpiBalanceVal">Rp 0</div>
-            <div class="kpi-foot num" id="kpiBalanceFoot">Sisa anggaran belum terpakai</div>
           </div>
         </div>
 
-        <!-- Main Charts Row: Smart Burn-Rate Curve + 5-Bucket Donut -->
+        <!-- 4 KARTU UTAMA: PENDAPATAN | PENGELUARAN & TAGIHAN | CICILAN | TABUNGAN -->
+        <div class="kpi-grid">
+          <div class="kpi-card kpi-clickable" id="cardKpiIncome" title="Klik untuk catat pendapatan baru">
+            <div class="kpi-label">
+              <span>💰 Pendapatan</span>
+              <span class="badge badge-emerald" id="kpiIncomeCount">0 masuk</span>
+            </div>
+            <div class="kpi-value num" id="kpiIncomeVal" style="color:var(--emerald);">Rp 0</div>
+            <div class="kpi-foot" id="kpiIncomeFoot">Gaji, bonus &amp; pemasukan lain</div>
+          </div>
+
+          <div class="kpi-card kpi-clickable" id="cardKpiExpense" title="Klik untuk lihat pengeluaran &amp; tagihan">
+            <div class="kpi-label">
+              <span>🧾 Pengeluaran &amp; Tagihan</span>
+              <span class="badge badge-coral" id="kpiExpensePct">0%</span>
+            </div>
+            <div class="kpi-value num" id="kpiExpenseVal" style="color:var(--coral);">Rp 0</div>
+            <div class="kpi-foot num" id="kpiExpenseFoot">Belanja, makan, listrik &amp; rutin</div>
+          </div>
+
+          <div class="kpi-card kpi-clickable" id="cardKpiInstallment" title="Klik untuk kelola cicilan">
+            <div class="kpi-label">
+              <span>🗓️ Cicilan</span>
+              <span class="badge badge-amber" id="kpiInstallmentBadge">0/0</span>
+            </div>
+            <div class="kpi-value num" id="kpiInstallmentVal" style="color:var(--amber);">Rp 0</div>
+            <div class="kpi-foot num" id="kpiInstallmentFoot">Tagihan cicilan bulan ini</div>
+          </div>
+
+          <div class="kpi-card kpi-clickable" id="cardKpiSaving" title="Klik untuk lihat Tabungan, Dana Ketenangan &amp; Investasi">
+            <div class="kpi-label">
+              <span>🏦 Tabungan</span>
+              <span class="badge badge-cyan" id="kpiSavingPct">0%</span>
+            </div>
+            <div class="kpi-value num" id="kpiSavingVal" style="color:var(--cyan);">Rp 0</div>
+            <div class="kpi-foot" id="kpiSavingFoot">Tabungan, Ketenangan &amp; Investasi</div>
+          </div>
+        </div>
+
+        <!-- DAFTAR TRANSAKSI (UTAMA) + STATUS CICILAN BULAN INI -->
         <div class="cockpit-grid-main">
           <div class="card">
             <div class="card-header">
               <div>
-                <h2 class="card-title">Radar Laju Pengeluaran (Smart Burn-Rate)</h2>
-                <p class="card-subtitle">Akumulasi pengeluaran hidup &amp; cicilan harian vs garis batas aman</p>
+                <h2 class="card-title">Daftar Transaksi</h2>
+                <p class="card-subtitle">Catatan keluar-masuk bulan terpilih (klik baris untuk edit)</p>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="gotoTransactionsBtn">Semua →</button>
+            </div>
+            <div class="quick-filter-pills" id="homeTxFilterPills" role="tablist" aria-label="Filter Daftar Transaksi">
+              <button type="button" class="filter-pill active" data-home-filter="all">Semua</button>
+              <button type="button" class="filter-pill" data-home-filter="income">Pendapatan</button>
+              <button type="button" class="filter-pill" data-home-filter="expense">Pengeluaran &amp; Tagihan</button>
+              <button type="button" class="filter-pill" data-home-filter="installment">Cicilan</button>
+              <button type="button" class="filter-pill" data-home-filter="saving_all">Tabungan</button>
+            </div>
+            <div id="cockpitRecentTxList" class="tx-list-compact"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Cicilan Bulan Ini</h2>
+                <p class="card-subtitle">Pantau jatuh tempo &amp; bayar dalam 1 klik</p>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="gotoInstallmentsBtn">Kelola →</button>
+            </div>
+            <div id="cockpitInstallmentPreview" class="tx-list-compact"></div>
+          </div>
+        </div>
+
+        <!-- ANALISIS VISUAL: RADAR LAJU PENGELUARAN + RING PEMBAGIAN DANA -->
+        <div class="cockpit-grid-main">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Radar Laju Pengeluaran</h2>
+                <p class="card-subtitle">Akumulasi pengeluaran &amp; cicilan harian vs batas aman</p>
               </div>
               <span class="badge badge-emerald" id="burnRateStatusBadge">Terkendali</span>
             </div>
@@ -194,41 +260,16 @@
           <div class="card">
             <div class="card-header">
               <div>
-                <h2 class="card-title">5 Ember Alokasi Bulanan</h2>
-                <p class="card-subtitle">Proporsi terhadap pemasukan bulan aktif</p>
+                <h2 class="card-title">Pembagian Uang Bulanan</h2>
+                <p class="card-subtitle">Proporsi terhadap pendapatan bulan aktif</p>
               </div>
             </div>
             <div class="ring-wrap" id="fiveBucketRingBox"></div>
           </div>
         </div>
 
-        <!-- 4 Dedicated Pos Mini-Trackers -->
+        <!-- 4 KARTU PROGRES POS TABUNGAN, INVESTASI, DANA KETENANGAN & CICILAN -->
         <div class="cockpit-buckets-strip" id="cockpitMiniTrackers"></div>
-
-        <!-- Split Bottom: Upcoming Installments Alert + Recent Transactions -->
-        <div class="cockpit-grid-main">
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">Status Cicilan Bulan Ini</h2>
-                <p class="card-subtitle">Pantau jatuh tempo &amp; bayar dalam 1 klik</p>
-              </div>
-              <button type="button" class="btn btn-secondary btn-sm" id="gotoInstallmentsBtn">Kelola Cicilan →</button>
-            </div>
-            <div id="cockpitInstallmentPreview" class="tx-list-compact"></div>
-          </div>
-
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">Aktivitas Transaksi Terbaru</h2>
-                <p class="card-subtitle">Catatan terakhir pada bulan terpilih</p>
-              </div>
-              <button type="button" class="btn btn-secondary btn-sm" id="gotoTransactionsBtn">Semua →</button>
-            </div>
-            <div id="cockpitRecentTxList" class="tx-list-compact"></div>
-          </div>
-        </div>
       </section>
 
       <!-- ==================================================================
@@ -323,11 +364,11 @@
             <div class="filter-group">
               <select id="txFilterType" class="select-control" aria-label="Filter Pos Transaksi">
                 <option value="all">Semua Pos (6 Tipe)</option>
-                <option value="income">Pemasukan</option>
-                <option value="expense">Pengeluaran Hidup</option>
-                <option value="installment">Pembayaran Cicilan</option>
+                <option value="income">Pendapatan</option>
+                <option value="expense">Pengeluaran &amp; Tagihan</option>
+                <option value="installment">Cicilan</option>
+                <option value="saving">Tabungan</option>
                 <option value="emergency">Dana Ketenangan</option>
-                <option value="saving">Tabungan Tujuan</option>
                 <option value="investment">Investasi</option>
               </select>
 
@@ -411,6 +452,26 @@
            VIEW 5: KONEKSI GOOGLE SHEETS & PWA (SETTINGS)
            ================================================================== -->
       <section id="view-settings" class="view-section" aria-label="Pengaturan Google Sheets dan PWA">
+        <!-- Penjelasan Singkat Cara Kerja Database -->
+        <div class="card">
+          <div class="card-header" style="margin-bottom:0.75rem;">
+            <div>
+              <h2 class="card-title">Bagaimana Data Keuanganmu Disimpan?</h2>
+              <p class="card-subtitle">Duet langsung bisa dipakai tanpa login — dan 100% privasi milikmu sendiri</p>
+            </div>
+          </div>
+          <div class="info-compare-grid">
+            <div class="info-compare-box">
+              <div style="font-weight:700; color:var(--text-primary);">📱 1. Mode Lokal Perangkat (Langsung Pakai)</div>
+              <div>Semua catatan otomatis tersimpan di HP/Laptop kamu tanpa perlu daftar akun. Cocok untuk langsung mulai dalam 5 detik.</div>
+            </div>
+            <div class="info-compare-box">
+              <div style="font-weight:700; color:var(--emerald);">☁️ 2. Sync Google Sheets Pribadi (Opsional)</div>
+              <div>Hubungkan ke Google Sheets di Google Drive milikmu sendiri agar data aman ter-backup otomatis, bisa dibuka di Excel/Sheets, dan sinkron antara HP &amp; PC.</div>
+            </div>
+          </div>
+        </div>
+
         <div class="cockpit-grid-main">
           <!-- Google Sheets Live Connection Card -->
           <div class="card" style="display:flex; flex-direction:column; gap:0.95rem;">
@@ -527,7 +588,7 @@
   <nav class="mobile-bottom-nav" aria-label="Navigasi Bawah HP">
     <button type="button" class="mob-nav-btn active" data-view="cockpit">
       <span style="font-size:1.05rem;">⚡</span>
-      <span>Cockpit</span>
+      <span>Beranda</span>
     </button>
     <button type="button" class="mob-nav-btn" data-view="installments">
       <span style="font-size:1.05rem;">🗓️</span>
@@ -539,8 +600,8 @@
       <span>Transaksi</span>
     </button>
     <button type="button" class="mob-nav-btn" data-view="goals">
-      <span style="font-size:1.05rem;">🛡️</span>
-      <span>Pos Dana</span>
+      <span style="font-size:1.05rem;">🏦</span>
+      <span>Tabungan</span>
     </button>
   </nav>
 
@@ -561,12 +622,12 @@
         <div>
           <span class="field-label">Pilih Pos Keuangan</span>
           <div class="type-chip-grid" id="txTypeChipGroup">
-            <button type="button" class="type-chip selected" data-type="expense">🛒 Hidup</button>
-            <button type="button" class="type-chip" data-type="income">💰 Pemasukan</button>
+            <button type="button" class="type-chip selected" data-type="expense">🧾 Pengeluaran</button>
+            <button type="button" class="type-chip" data-type="income">💰 Pendapatan</button>
             <button type="button" class="type-chip" data-type="installment">🗓️ Cicilan</button>
+            <button type="button" class="type-chip" data-type="saving">🏦 Tabungan</button>
             <button type="button" class="type-chip" data-type="emergency">🛡️ Ketenangan</button>
             <button type="button" class="type-chip" data-type="investment">📈 Investasi</button>
-            <button type="button" class="type-chip" data-type="saving">🎯 Tabungan</button>
           </div>
         </div>
 
