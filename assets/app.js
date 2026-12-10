@@ -303,6 +303,16 @@ function normalizeState(parsed) {
   };
 }
 
+const LEGACY_SAMPLE_TX_IDS = new Set([
+  'tx_101', 'tx_102', 'tx_103', 'tx_104', 'tx_105', 'tx_106', 'tx_107', 'tx_108',
+  'tx_201', 'tx_202', 'tx_203', 'tx_204', 'tx_205', 'tx_206', 'tx_207', 'tx_208'
+]);
+
+function isUntouchedLegacySample(st) {
+  if (!st || !Array.isArray(st.transactions) || st.transactions.length === 0) return false;
+  return st.transactions.every(t => LEGACY_SAMPLE_TX_IDS.has(String(t.id)));
+}
+
 let hadSavedLocalState = false;
 
 function loadLocalState() {
@@ -311,12 +321,16 @@ function loadLocalState() {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.transactions)) {
+        const normalized = normalizeState(parsed);
+        if (isUntouchedLegacySample(normalized)) {
+          return clone(CLEAN_STARTER_STATE);
+        }
         hadSavedLocalState = true;
-        return normalizeState(parsed);
+        return normalized;
       }
     }
   } catch (_) {}
-  return clone(SAMPLE_STATE);
+  return clone(CLEAN_STARTER_STATE);
 }
 
 function saveLocalState() {
@@ -337,7 +351,7 @@ function loadConfig() {
         appLockPin: parsed.appLockPin || '',
         privacyMask: Boolean(parsed.privacyMask),
         onboarded: Boolean(parsed.onboarded),
-        isSampleMode: parsed.isSampleMode !== undefined ? Boolean(parsed.isSampleMode) : false,
+        isSampleMode: false,
         gasUrl: parsed.gasUrl || '',
         gasPin: parsed.gasPin || '',
         sheetUrl: parsed.sheetUrl || '',
@@ -353,7 +367,7 @@ function loadConfig() {
     appLockPin: '',
     privacyMask: false,
     onboarded: false,
-    isSampleMode: true,
+    isSampleMode: false,
     gasUrl: '',
     gasPin: '',
     sheetUrl: '',
@@ -377,6 +391,8 @@ let currentMonth = getTodayStr().slice(0, 7);
 let selectedTxType = 'expense';
 let homeTxFilter = 'all';
 let homeObTab = 'installments';
+let selectedTxIds = new Set();
+let visibleLedgerTxIds = [];
 let localBridgeAvailable = false;
 let deferredPwaPrompt = null;
 let syncInFlight = false;
@@ -657,7 +673,7 @@ async function pushToSheets({ silent = false } = {}) {
    ========================================================================== */
 
 function getAvailableMonths() {
-  const set = new Set([getTodayStr().slice(0, 7), '2026-12', '2026-11']);
+  const set = new Set([getTodayStr().slice(0, 7)]);
   state.transactions.forEach(t => {
     const ym = (t.month || String(t.date || '').slice(0, 7));
     if (/^\d{4}-\d{2}$/.test(ym)) set.add(ym);
@@ -1770,6 +1786,29 @@ function renderInstallmentsView(metrics) {
    TRANSACTIONS LEDGER VIEW
    ========================================================================== */
 
+function updateTxBulkBar() {
+  const bar = document.getElementById('txBulkBar');
+  const countEl = document.getElementById('txBulkCount');
+  const selectAll = document.getElementById('txSelectAllCheckbox');
+
+  // Keep only IDs that still exist in visible list
+  const visibleSet = new Set(visibleLedgerTxIds);
+  Array.from(selectedTxIds).forEach(id => {
+    if (!visibleSet.has(id)) selectedTxIds.delete(id);
+  });
+
+  const count = selectedTxIds.size;
+  if (countEl) countEl.textContent = String(count);
+  if (bar) bar.classList.toggle('visible', count > 0);
+
+  if (selectAll) {
+    const total = visibleLedgerTxIds.length;
+    selectAll.disabled = total === 0;
+    selectAll.checked = total > 0 && count === total;
+    selectAll.indeterminate = count > 0 && count < total;
+  }
+}
+
 function renderTransactionsView(metrics) {
   // Populate dynamic wallet filter options
   const walletSel = document.getElementById('txFilterWallet');
@@ -1789,22 +1828,29 @@ function renderTransactionsView(metrics) {
     list = list.filter(t => `${t.category} ${t.note} ${t.wallet}`.toLowerCase().includes(q));
   }
 
+  visibleLedgerTxIds = list.map(t => t.id);
+
   const tbody = document.getElementById('txLedgerTableBody');
   if (list.length === 0) {
     tbody.innerHTML = `
       <tr>
-        <td colspan="6" style="text-align:center; padding:2rem 1rem; color:var(--text-muted);">
-          Tidak ada transaksi yang sesuai filter pada ${esc(formatMonthLong(currentMonth))}.
+        <td colspan="7" style="text-align:center; padding:2rem 1rem; color:var(--text-muted);">
+          Belum ada transaksi pada ${esc(formatMonthLong(currentMonth))}. Klik <strong>+ Tambah Transaksi</strong> untuk mulai mencatat.
         </td>
       </tr>
     `;
+    updateTxBulkBar();
     return;
   }
 
   tbody.innerHTML = list.map(t => {
     const info = TYPE_INFO[t.type] || TYPE_INFO.expense;
+    const isChecked = selectedTxIds.has(t.id);
     return `
-      <tr>
+      <tr class="${isChecked ? 'tx-row-selected' : ''}">
+        <td class="tx-check-col">
+          <input type="checkbox" class="tx-checkbox" data-check-tx="${esc(t.id)}" ${isChecked ? 'checked' : ''} aria-label="Pilih transaksi ${esc(t.category)}" />
+        </td>
         <td class="num" style="white-space:nowrap; color:var(--text-secondary);">${esc(t.date)}</td>
         <td><span class="badge ${info.badge}">${esc(info.label)}</span></td>
         <td>
@@ -1823,8 +1869,21 @@ function renderTransactionsView(metrics) {
     `;
   }).join('');
 
+  tbody.querySelectorAll('[data-check-tx]').forEach(cb => {
+    cb.addEventListener('change', () => {
+      const id = cb.dataset.checkTx;
+      if (cb.checked) selectedTxIds.add(id);
+      else selectedTxIds.delete(id);
+      const row = cb.closest('tr');
+      if (row) row.classList.toggle('tx-row-selected', cb.checked);
+      updateTxBulkBar();
+    });
+  });
+
   tbody.querySelectorAll('[data-edit-tx]').forEach(b => b.addEventListener('click', () => openTxModal({ editId: b.dataset.editTx })));
   tbody.querySelectorAll('[data-del-tx]').forEach(b => b.addEventListener('click', () => deleteTransaction(b.dataset.delTx)));
+
+  updateTxBulkBar();
 }
 
 /* ==========================================================================
@@ -2122,11 +2181,7 @@ function extraPayInstallment(instId) {
   pushToSheets({ silent: true });
 }
 
-function deleteTransaction(txId) {
-  const tx = state.transactions.find(t => t.id === txId);
-  if (!tx) return;
-
-  // If linked to an installment for that month, roll back installment tenor cleanly
+function rollbackInstallmentForTx(tx) {
   if (tx.type === 'installment' && tx.refId) {
     const inst = state.installments.find(i => i.id === tx.refId);
     const ym = tx.month || String(tx.date || '').slice(0, 7);
@@ -2138,10 +2193,34 @@ function deleteTransaction(txId) {
       inst.status = inst.paidTenor >= inst.totalTenor ? 'Lunas' : 'Aktif';
     }
   }
+}
 
+function deleteTransaction(txId) {
+  const tx = state.transactions.find(t => t.id === txId);
+  if (!tx) return;
+
+  rollbackInstallmentForTx(tx);
+  selectedTxIds.delete(txId);
   state.transactions = state.transactions.filter(t => t.id !== txId);
   renderAll();
   showToast('Transaksi dihapus.');
+  pushToSheets({ silent: true });
+}
+
+function deleteSelectedTransactions() {
+  const ids = Array.from(selectedTxIds);
+  if (ids.length === 0) return;
+  if (!window.confirm(`Hapus ${ids.length} transaksi yang dipilih sekaligus?`)) return;
+
+  const idSet = new Set(ids);
+  state.transactions.forEach(tx => {
+    if (idSet.has(tx.id)) rollbackInstallmentForTx(tx);
+  });
+
+  state.transactions = state.transactions.filter(t => !idSet.has(t.id));
+  selectedTxIds.clear();
+  renderAll();
+  showToast(`🗑️ ${ids.length} transaksi berhasil dihapus sekaligus.`);
   pushToSheets({ silent: true });
 }
 
@@ -2518,12 +2597,20 @@ async function initApp() {
       idbGet(STORAGE_CFG_KEY)
     ]);
     if (idbState && Array.isArray(idbState.transactions)) {
-      state = normalizeState(idbState);
-      hadSavedLocalState = true;
+      const normalizedIdb = normalizeState(idbState);
+      if (!isUntouchedLegacySample(normalizedIdb)) {
+        state = normalizedIdb;
+        hadSavedLocalState = true;
+      }
     }
     if (idbCfg && typeof idbCfg === 'object') {
-      config = { ...config, ...idbCfg };
+      config = { ...config, ...idbCfg, isSampleMode: false };
     }
+  }
+
+  // Persist clean state immediately if legacy sample data was auto-cleared
+  if (!hadSavedLocalState) {
+    saveLocalState();
   }
 
   requestDevicePersistence();
@@ -2615,21 +2702,6 @@ async function initApp() {
     document.getElementById('onboardingModalOverlay').classList.remove('open');
     syncProfileInputs();
     startFreshCleanData({ skipConfirm: true });
-  });
-
-  document.getElementById('onboardTrySampleBtn').addEventListener('click', () => {
-    config.userName = document.getElementById('onboardNameInput').value.trim();
-    config.monthlyBudget = Math.max(0, Number(document.getElementById('onboardBudgetInput').value) || 0);
-    config.onboarded = true;
-    config.isSampleMode = true;
-    state = clone(SAMPLE_STATE);
-    currentMonth = '2026-12';
-    saveLocalState();
-    saveConfig();
-    syncProfileInputs();
-    document.getElementById('onboardingModalOverlay').classList.remove('open');
-    renderAll();
-    showToast('👀 Menampilkan contoh simulasi. Klik "Mulai Data Saya" kapan saja!');
   });
 
   document.getElementById('startFreshFromBannerBtn').addEventListener('click', () => {
@@ -3151,16 +3223,23 @@ async function initApp() {
     startFreshCleanData({ skipConfirm: false });
   });
 
-  document.getElementById('restoreSampleBtn').addEventListener('click', () => {
-    if (!window.confirm('Tampilkan kembali data contoh simulasi?')) return;
-    state = clone(SAMPLE_STATE);
-    config.isSampleMode = true;
-    currentMonth = '2026-12';
-    saveLocalState();
-    saveConfig();
-    renderAll();
-    pushToSheets({ silent: true });
-    showToast('👀 Data contoh simulasi ditampilkan.');
+  // Multi-select checklist bulk actions in Daftar Transaksi
+  document.getElementById('txSelectAllCheckbox').addEventListener('change', (e) => {
+    if (e.target.checked) {
+      visibleLedgerTxIds.forEach(id => selectedTxIds.add(id));
+    } else {
+      visibleLedgerTxIds.forEach(id => selectedTxIds.delete(id));
+    }
+    renderTransactionsView(computeMonthMetrics(currentMonth));
+  });
+
+  document.getElementById('txBulkClearBtn').addEventListener('click', () => {
+    selectedTxIds.clear();
+    renderTransactionsView(computeMonthMetrics(currentMonth));
+  });
+
+  document.getElementById('txBulkDeleteBtn').addEventListener('click', () => {
+    deleteSelectedTransactions();
   });
 
   // Keyboard shortcuts on PC (N = New Transaction, C = New Cicilan, Esc = Close Modal)

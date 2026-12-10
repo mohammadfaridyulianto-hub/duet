@@ -458,10 +458,25 @@
             </div>
           </div>
 
+          <div class="bulk-action-bar" id="txBulkBar" aria-live="polite">
+            <div style="font-weight:700; color:var(--text-primary);">
+              ☑️ <span id="txBulkCount">0</span> transaksi dipilih
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:0.45rem;">
+              <button type="button" id="txBulkClearBtn" class="btn btn-secondary btn-sm">Batal Pilih</button>
+              <button type="button" id="txBulkDeleteBtn" class="btn btn-danger-ghost btn-sm" style="background:var(--coral-soft); color:var(--coral); border-color:rgba(244,63,94,0.35);">
+                🗑️ Hapus Terpilih
+              </button>
+            </div>
+          </div>
+
           <div class="tx-table-wrap">
             <table class="tx-table">
               <thead>
                 <tr>
+                  <th class="tx-check-col">
+                    <input type="checkbox" id="txSelectAllCheckbox" class="tx-checkbox" aria-label="Pilih semua transaksi" title="Pilih Semua" />
+                  </th>
                   <th>Tanggal</th>
                   <th>Pos</th>
                   <th>Kategori &amp; Catatan</th>
@@ -594,8 +609,7 @@
               </div>
 
               <div style="display:flex; flex-wrap:wrap; gap:0.5rem; padding-top:0.2rem;">
-                <button type="button" id="clearToZeroBtn" class="btn btn-danger-ghost btn-sm">🧹 Mulai Baru dari Nol</button>
-                <button type="button" id="restoreSampleBtn" class="btn btn-secondary btn-sm">👀 Lihat Contoh Simulasi</button>
+                <button type="button" id="clearToZeroBtn" class="btn btn-danger-ghost btn-sm">🧹 Reset Semua Data (Kosongkan)</button>
               </div>
             </div>
           </div>
@@ -1032,11 +1046,8 @@
         </div>
 
         <div style="display:flex; flex-direction:column; gap:0.55rem; padding-top:0.45rem;">
-          <button type="button" id="onboardStartFreshBtn" class="btn btn-primary field-full" style="padding:0.72rem 1rem;">
-            🚀 Mulai Catat Uang Saya (Dari Nol)
-          </button>
-          <button type="button" id="onboardTrySampleBtn" class="btn btn-secondary field-full">
-            👀 Lihat Contoh Simulasi Dulu
+          <button type="button" id="onboardStartFreshBtn" class="btn btn-primary field-full" style="padding:0.75rem 1rem;">
+            🚀 Mulai Gunakan Duet
           </button>
         </div>
       </div>

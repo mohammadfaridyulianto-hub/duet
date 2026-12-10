@@ -1664,3 +1664,40 @@ button {
   }
 }
 
+/* Bulk Multi-Select Checklist in Daftar Transaksi */
+.bulk-action-bar {
+  display: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  background: rgba(244, 63, 94, 0.1);
+  border: 1px solid rgba(244, 63, 94, 0.32);
+  border-radius: 12px;
+  padding: 0.65rem 0.9rem;
+  margin-bottom: 0.85rem;
+  font-size: 0.82rem;
+}
+
+.bulk-action-bar.visible {
+  display: flex;
+}
+
+.tx-check-col {
+  width: 38px;
+  text-align: center;
+}
+
+.tx-checkbox {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--emerald);
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+.tx-table tbody tr.tx-row-selected {
+  background: rgba(16, 185, 129, 0.08);
+}
+
+
