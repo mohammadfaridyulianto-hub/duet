@@ -66,7 +66,23 @@ const SAMPLE_STATE = {
     { id: 'pos_inv_1', type: 'investment', name: 'Portofolio Reksadana & SBN',     instrument: 'Bibit & SBN Ritel',     initialBalance: 26500000, targetAmount: 50000000, priority: 'Utama',  note: 'Investasi jangka panjang' },
     { id: 'pos_inv_2', type: 'investment', name: 'Tabungan Emas Digital',          instrument: 'Pegadaian Digital',     initialBalance: 4200000,  targetAmount: 15000000, priority: 'Normal', note: 'Aset pelindung inflasi' },
     { id: 'pos_sav_1', type: 'saving',     name: 'Sinking Fund Tahunan & Liburan', instrument: 'Kantong Jago',          initialBalance: 7500000,  targetAmount: 15000000, priority: 'Tinggi', note: 'Dana pajak kendaraan, servis & liburan' }
+  ],
+  routines: [
+    { id: 'rut_1', name: 'Gaji Bulanan',          type: 'income',  amount: 12500000, dueDay: 1,  wallet: 'BCA Utama', paidMonths: ['2026-11', '2026-12'] },
+    { id: 'rut_2', name: 'Listrik & WiFi Rumah',  type: 'expense', amount: 720000,   dueDay: 6,  wallet: 'Mandiri',   paidMonths: ['2026-12'] },
+    { id: 'rut_3', name: 'Kuota & Langganan HP',  type: 'expense', amount: 150000,   dueDay: 15, wallet: 'GoPay',     paidMonths: [] }
   ]
+};
+
+const CLEAN_STARTER_STATE = {
+  transactions: [],
+  installments: [],
+  goals: [
+    { id: 'pos_emg_1', type: 'emergency',  name: 'Dana Ketenangan Darurat',    instrument: 'Rekening Darurat',  initialBalance: 0, targetAmount: 30000000, priority: 'Utama',  note: 'Cadangan aman 6x pengeluaran bulanan' },
+    { id: 'pos_inv_1', type: 'investment', name: 'Portofolio Investasi Utama', instrument: 'Reksadana / Emas',  initialBalance: 0, targetAmount: 50000000, priority: 'Utama',  note: 'Pertumbuhan aset jangka panjang' },
+    { id: 'pos_sav_1', type: 'saving',     name: 'Tabungan Tujuan',            instrument: 'Rekening Tabungan', initialBalance: 0, targetAmount: 10000000, priority: 'Tinggi', note: 'Kebutuhan terencana & liburan' }
+  ],
+  routines: []
 };
 
 // Multi-user Embedded Apps Script Code.gs for 1-click copy inside UI (uses active user's own Google Sheet!)
@@ -215,17 +231,88 @@ function getEffectiveSheetUrl() {
   return '';
 }
 
+/* ==========================================================================
+   PERMANENT ON-DEVICE DATABASE (INDEXEDDB + LOCALSTORAGE + PERSIST API)
+   ========================================================================== */
+
+const IDB_NAME = 'duet_permanent_db';
+const IDB_STORE = 'kv';
+
+function openDuetIdb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') return reject(new Error('No IDB'));
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbSet(key, val) {
+  try {
+    const db = await openDuetIdb();
+    await new Promise((res, rej) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(val, key);
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error);
+    });
+    db.close();
+  } catch (_) {}
+}
+
+async function idbGet(key) {
+  try {
+    const db = await openDuetIdb();
+    const out = await new Promise((res, rej) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const r = tx.objectStore(IDB_STORE).get(key);
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    db.close();
+    return out;
+  } catch (_) {
+    return undefined;
+  }
+}
+
+async function requestDevicePersistence() {
+  try {
+    if (navigator.storage && navigator.storage.persist) {
+      const persisted = await navigator.storage.persist();
+      const badge = document.getElementById('storagePersistBadge');
+      if (badge) {
+        badge.textContent = persisted
+          ? '✓ Penyimpanan Permanen Aktif di Perangkat'
+          : '✓ Tersimpan Otomatis di Perangkat';
+      }
+    }
+  } catch (_) {}
+}
+
+function normalizeState(parsed) {
+  return {
+    transactions: Array.isArray(parsed?.transactions) ? parsed.transactions : [],
+    installments: Array.isArray(parsed?.installments) ? parsed.installments : [],
+    goals: Array.isArray(parsed?.goals) ? parsed.goals : [],
+    routines: Array.isArray(parsed?.routines) ? parsed.routines : []
+  };
+}
+
+let hadSavedLocalState = false;
+
 function loadLocalState() {
   try {
     const raw = localStorage.getItem(STORAGE_STATE_KEY) || localStorage.getItem(LEGACY_STATE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.transactions)) {
-        return {
-          transactions: parsed.transactions,
-          installments: Array.isArray(parsed.installments) ? parsed.installments : [],
-          goals: Array.isArray(parsed.goals) ? parsed.goals : []
-        };
+        hadSavedLocalState = true;
+        return normalizeState(parsed);
       }
     }
   } catch (_) {}
@@ -236,6 +323,7 @@ function saveLocalState() {
   try {
     localStorage.setItem(STORAGE_STATE_KEY, JSON.stringify(state));
   } catch (_) {}
+  idbSet(STORAGE_STATE_KEY, clone(state));
 }
 
 function loadConfig() {
@@ -244,6 +332,12 @@ function loadConfig() {
     if (raw) {
       const parsed = JSON.parse(raw);
       return {
+        userName: parsed.userName || '',
+        monthlyBudget: Number(parsed.monthlyBudget) || 0,
+        appLockPin: parsed.appLockPin || '',
+        privacyMask: Boolean(parsed.privacyMask),
+        onboarded: Boolean(parsed.onboarded),
+        isSampleMode: parsed.isSampleMode !== undefined ? Boolean(parsed.isSampleMode) : false,
         gasUrl: parsed.gasUrl || '',
         gasPin: parsed.gasPin || '',
         sheetUrl: parsed.sheetUrl || '',
@@ -253,13 +347,27 @@ function loadConfig() {
       };
     }
   } catch (_) {}
-  return { gasUrl: '', gasPin: '', sheetUrl: '', spreadsheetId: '', spreadsheetTitle: '', pendingSync: false };
+  return {
+    userName: '',
+    monthlyBudget: 0,
+    appLockPin: '',
+    privacyMask: false,
+    onboarded: false,
+    isSampleMode: true,
+    gasUrl: '',
+    gasPin: '',
+    sheetUrl: '',
+    spreadsheetId: '',
+    spreadsheetTitle: '',
+    pendingSync: false
+  };
 }
 
 function saveConfig() {
   try {
     localStorage.setItem(STORAGE_CFG_KEY, JSON.stringify(config));
   } catch (_) {}
+  idbSet(STORAGE_CFG_KEY, clone(config));
 }
 
 let state = loadLocalState();
@@ -268,6 +376,7 @@ let activeView = 'cockpit';
 let currentMonth = getTodayStr().slice(0, 7);
 let selectedTxType = 'expense';
 let homeTxFilter = 'all';
+let homeObTab = 'installments';
 let localBridgeAvailable = false;
 let deferredPwaPrompt = null;
 let syncInFlight = false;
@@ -294,12 +403,14 @@ function esc(str) {
 }
 
 function rp(val) {
+  if (config && config.privacyMask) return 'Rp •••••••';
   const num = Math.round(Number(val) || 0);
   const abs = Math.abs(num).toLocaleString('id-ID');
   return num < 0 ? `-Rp ${abs}` : `Rp ${abs}`;
 }
 
 function rpShort(val) {
+  if (config && config.privacyMask) return 'Rp ••••';
   const n = Math.abs(Number(val) || 0);
   const sign = (Number(val) || 0) < 0 ? '-' : '';
   if (n >= 1_000_000_000) return `${sign}Rp ${(n / 1_000_000_000).toFixed(1).replace('.', ',')} M`;
@@ -354,7 +465,7 @@ function showToast(msg) {
 }
 
 /* ==========================================================================
-   GOOGLE SHEETS TWO-WAY SYNC ENGINE (APPS SCRIPT + LIVE CLI BRIDGE + OFFLINE)
+   STANDALONE STORAGE STATUS + OPTIONAL GOOGLE SHEETS TWO-WAY SYNC
    ========================================================================== */
 
 function setSyncStatus(mode, label) {
@@ -365,27 +476,38 @@ function setSyncStatus(mode, label) {
   const navBadge = document.getElementById('navBadgeSyncMode');
   const settingsBadge = document.getElementById('settingsConnModeBadge');
 
+  const hasCloud = Boolean(config.gasUrl && config.gasUrl.trim());
   const dotClass = mode === 'syncing' ? 'sync-dot syncing'
-    : mode === 'offline' ? 'sync-dot offline'
     : mode === 'error' ? 'sync-dot error'
-    : 'sync-dot';
+    : 'sync-dot'; // Green reassuring dot in standalone device mode too!
 
   if (dDot) dDot.className = dotClass;
   if (mDot) mDot.className = dotClass;
-  if (dTxt) dTxt.textContent = label;
+
+  const friendlyDesktop = mode === 'live' ? label
+    : mode === 'syncing' ? label
+    : mode === 'error' ? label
+    : 'Tersimpan Otomatis ✓';
+
+  if (dTxt) dTxt.textContent = friendlyDesktop;
   if (mTxt) {
-    mTxt.textContent = mode === 'live' ? 'Sheets Live ✓'
-      : mode === 'syncing' ? 'Syncing...'
-      : mode === 'error' ? 'Offline Queue'
-      : 'Siap Sync';
+    mTxt.textContent = mode === 'live' ? 'Cloud Sync ✓'
+      : mode === 'syncing' ? 'Menyimpan...'
+      : mode === 'error' ? 'Tersimpan Lokal'
+      : 'Tersimpan Otomatis';
   }
 
   if (navBadge) {
-    navBadge.textContent = mode === 'live' ? 'Live' : mode === 'syncing' ? 'Sync...' : 'Lokal';
+    navBadge.textContent = mode === 'live' ? 'Cloud' : mode === 'syncing' ? 'Sync...' : 'Aman';
   }
   if (settingsBadge) {
-    settingsBadge.className = mode === 'live' ? 'badge badge-emerald' : mode === 'error' ? 'badge badge-coral' : 'badge badge-sky';
-    settingsBadge.textContent = label;
+    if (!hasCloud) {
+      settingsBadge.className = 'badge badge-neutral';
+      settingsBadge.textContent = 'Tidak Wajib';
+    } else {
+      settingsBadge.className = mode === 'live' ? 'badge badge-emerald' : mode === 'error' ? 'badge badge-coral' : 'badge badge-sky';
+      settingsBadge.textContent = mode === 'live' ? 'Cloud Aktif ✓' : label;
+    }
   }
 }
 
@@ -453,19 +575,16 @@ async function pullFromSheets({ silent = false } = {}) {
     const gls = Array.isArray(data.goals) ? data.goals : [];
 
     // If connecting to a brand-new blank Google Sheet, initialize clean starter Pos Dana buckets
+    const existingRoutines = Array.isArray(state.routines) ? state.routines : [];
     if (txs.length === 0 && insts.length === 0 && gls.length === 0) {
       state = {
-        transactions: [],
-        installments: [],
-        goals: [
-          { id: 'pos_emg_1', type: 'emergency',  name: 'Dana Ketenangan Darurat',    instrument: 'Rekening Darurat', initialBalance: 0, targetAmount: 30000000, priority: 'Utama',  note: 'Target 6x biaya hidup bulanan' },
-          { id: 'pos_inv_1', type: 'investment', name: 'Portofolio Investasi Utama', instrument: 'Reksadana / Emas', initialBalance: 0, targetAmount: 50000000, priority: 'Utama',  note: 'Pertumbuhan aset jangka panjang' },
-          { id: 'pos_sav_1', type: 'saving',     name: 'Tabungan Tujuan (Sinking)',  instrument: 'Rekening Tabungan',initialBalance: 0, targetAmount: 10000000, priority: 'Tinggi', note: 'Kebutuhan tahunan & rencana' }
-        ]
+        ...clone(CLEAN_STARTER_STATE),
+        routines: existingRoutines
       };
     } else {
-      state = { transactions: txs, installments: insts, goals: gls };
+      state = { transactions: txs, installments: insts, goals: gls, routines: existingRoutines };
     }
+    config.isSampleMode = false;
 
     config.pendingSync = false;
     saveLocalState();
@@ -675,13 +794,14 @@ function updateHeaderForView() {
   const eyebrow = document.getElementById('pageEyebrow');
   const heading = document.getElementById('pageHeading');
   const mLong = formatMonthLong(currentMonth);
+  const greet = config.userName ? `Halo, ${config.userName} 👋 • ` : '';
 
   const titles = {
-    cockpit:      ['RINGKASAN KEUANGAN BULANAN', `Beranda ${mLong}`],
+    cockpit:      [`${greet}RINGKASAN KEUANGAN BULANAN`, `Beranda ${mLong}`],
     installments: ['KEWAJIBAN & PROGRES TENOR', `Cicilan (${mLong})`],
     transactions: ['CATATAN KELUAR-MASUK & FILTER', `Daftar Transaksi ${mLong}`],
     goals:        ['TABUNGAN, DANA KETENANGAN & INVESTASI', 'Tabungan & Aset'],
-    settings:     ['SINKRONISASI CLOUD & PERANGKAT', 'Sync Google Sheets & Aplikasi PWA']
+    settings:     ['APLIKASI MANDIRI & PRIVASI', 'Pengaturan, Profil & Backup']
   };
   const [ey, hd] = titles[activeView] || titles.cockpit;
   if (eyebrow) eyebrow.textContent = ey;
@@ -932,38 +1052,312 @@ function renderHomeTxList(metrics) {
   });
 }
 
+/* ==========================================================================
+   SMART INDONESIAN QUICK-INPUT PARSER ("kopi 25rb gopay" -> Structured Tx)
+   ========================================================================== */
+
+const SMART_WALLET_MAP = [
+  [/\bbca\b/i, 'BCA Utama'],
+  [/\bmandiri\b|\blivin\b/i, 'Mandiri'],
+  [/\bbri\b|\bbrimo\b/i, 'BRI'],
+  [/\bbni\b/i, 'BNI'],
+  [/\bbsi\b/i, 'BSI'],
+  [/\bseabank\b/i, 'Seabank'],
+  [/\bjago\b/i, 'Kantong Jago'],
+  [/\bgopay\b/i, 'GoPay'],
+  [/\bovo\b/i, 'OVO'],
+  [/\bdana\b/i, 'DANA'],
+  [/\bshopeepay\b|\bspay\b/i, 'ShopeePay'],
+  [/\bbibit\b/i, 'Bibit'],
+  [/\btunai\b|\bcash\b/i, 'Tunai']
+];
+
+function parseSmartQuickInput(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+
+  // Match Indonesian amount patterns: 12,5jt | 1.5juta | 450rb | 35k | 250.000 | 150000
+  const amtRegex = /(?:rp\.?\s*)?(\d+(?:[.,]\d+)?)\s*(jt|juta|rb|ribu|k)?\b/gi;
+  let bestAmt = 0;
+  let matchedToken = '';
+  let m;
+  while ((m = amtRegex.exec(text)) !== null) {
+    const rawNum = m[1];
+    const unit = (m[2] || '').toLowerCase();
+    let val = 0;
+    if (unit === 'jt' || unit === 'juta') {
+      val = parseFloat(rawNum.replace(',', '.')) * 1_000_000;
+    } else if (unit === 'rb' || unit === 'ribu' || unit === 'k') {
+      val = parseFloat(rawNum.replace(',', '.')) * 1_000;
+    } else {
+      const digitsOnly = rawNum.replace(/[.,]/g, '');
+      val = Number(digitsOnly) || 0;
+    }
+    if (val >= 100 && val >= bestAmt) {
+      bestAmt = Math.round(val);
+      matchedToken = m[0];
+    }
+  }
+
+  let wallet = 'BCA Utama';
+  let cleaned = text;
+  if (matchedToken) cleaned = cleaned.replace(matchedToken, ' ');
+
+  for (const [rx, wName] of SMART_WALLET_MAP) {
+    if (rx.test(cleaned)) {
+      wallet = wName;
+      cleaned = cleaned.replace(rx, ' ');
+      break;
+    }
+  }
+
+  cleaned = cleaned.replace(/\b(pakai|via|di|ke|dari|bayar|beli)\b/gi, ' ').replace(/\s+/g, ' ').trim();
+  const lower = text.toLowerCase();
+
+  let type = 'expense';
+  if (/\b(gaji|bonus|thr|pendapatan|pemasukan|freelance|jualan|komisi|dividen|cair)\b/.test(lower)) {
+    type = 'income';
+  } else if (/\b(darurat|ketenangan)\b/.test(lower)) {
+    type = 'emergency';
+  } else if (/\b(invest|investasi|reksadana|saham|emas|sbn|deposito|bibit)\b/.test(lower)) {
+    type = 'investment';
+  } else if (/\b(nabung|tabung|tabungan|celengan|sinking)\b/.test(lower)) {
+    type = 'saving';
+  } else if (/\b(cicilan|angsuran|kpr|paylater|kredivo)\b/.test(lower)) {
+    type = 'installment';
+  }
+
+  let category = cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : '';
+  if (!category) {
+    if (type === 'income') category = 'Gaji & Pendapatan';
+    else if (type === 'saving') category = 'Tabungan Tujuan';
+    else if (type === 'investment') category = 'Investasi';
+    else if (type === 'emergency') category = 'Dana Ketenangan';
+    else if (type === 'installment') category = 'Cicilan';
+    else category = 'Pengeluaran Harian';
+  } else if (type === 'expense') {
+    if (/\b(kopi|makan|sarapan|siang|malam|jajan|gofood|grabfood|resto|warung|bakso)\b/.test(lower)) {
+      category = `Makan & Minum (${category})`;
+    } else if (/\b(listrik|pln|token|wifi|indihome|air|pdam|pulsa|kuota|tagihan)\b/.test(lower)) {
+      category = `Tagihan & Utilitas (${category})`;
+    } else if (/\b(bensin|bbm|pertamina|parkir|tol|grab|gojek|kereta|krl|mrt)\b/.test(lower)) {
+      category = `Transport (${category})`;
+    }
+  }
+
+  return { amount: bestAmt, type, category, wallet, note: text };
+}
+
+function renderSmartInsights(metrics) {
+  const box = document.getElementById('smartInsightsStrip');
+  if (!box) return;
+
+  const totalDays = daysInMonth(currentMonth);
+  const todayStr = getTodayStr();
+  const todayDay = todayStr.slice(0, 7) === currentMonth ? Number(todayStr.slice(8, 10)) : 1;
+  const remDays = todayStr.slice(0, 7) === currentMonth ? Math.max(1, totalDays - todayDay + 1) : totalDays;
+
+  // Insight 1: Budget / Daily Safe Allowance
+  let insight1Icon = '🎯';
+  let insight1Html = '';
+  if (config.monthlyBudget > 0) {
+    const spent = metrics.expense + metrics.installment;
+    const remBudget = config.monthlyBudget - spent;
+    const pctB = Math.round((spent / config.monthlyBudget) * 100);
+    if (remBudget >= 0) {
+      insight1Html = `<strong style="color:var(--text-primary);">Target Anggaran Aman (${pctB}%)</strong><br/>Sisa kuota anggaranmu <strong>${esc(rp(remBudget))}</strong> (aman ≈ ${esc(rpShort(Math.floor(remBudget / remDays)))}/hari).`;
+    } else {
+      insight1Icon = '⚠️';
+      insight1Html = `<strong style="color:var(--coral);">Melewati Batas Anggaran</strong><br/>Pengeluaran &amp; cicilan melewati target bulanan sebesar <strong>${esc(rp(Math.abs(remBudget)))}</strong>.`;
+    }
+  } else if (metrics.income > 0) {
+    const dailySafe = metrics.netBalance > 0 ? Math.floor(metrics.netBalance / remDays) : 0;
+    insight1Html = `<strong style="color:var(--text-primary);">Batas Jajan Harian Aman</strong><br/>Dari sisa pendapatanmu, kamu aman memakai <strong>≈ ${esc(rpShort(dailySafe))}/hari</strong> di sisa bulan ini.`;
+  } else {
+    insight1Html = `<strong style="color:var(--text-primary);">Atur Target Anggaran</strong><br/>Kamu bisa mengatur batas pengeluaran bulanan di menu <strong>Pengaturan &amp; Backup</strong>.`;
+  }
+
+  // Insight 2: Upcoming unpaid installment or routine bill
+  const unpaidInst = state.installments
+    .filter(i => i.paidTenor < i.totalTenor && !isInstallmentPaidInMonth(i, currentMonth))
+    .sort((a, b) => a.dueDay - b.dueDay);
+  const unpaidRut = (state.routines || [])
+    .filter(r => r.type !== 'income' && !(Array.isArray(r.paidMonths) && r.paidMonths.includes(currentMonth)))
+    .sort((a, b) => a.dueDay - b.dueDay);
+
+  let insight2Icon = '⏰';
+  let insight2Html = '';
+  if (unpaidInst.length > 0) {
+    const nextI = unpaidInst[0];
+    insight2Html = `<strong style="color:var(--amber);">Pengingat Cicilan</strong><br/><strong>${esc(nextI.name)}</strong> (${esc(rpShort(nextI.monthlyAmount))}) jatuh tempo tiap <strong>Tgl ${nextI.dueDay}</strong> belum dibayar bulan ini.`;
+  } else if (unpaidRut.length > 0) {
+    const nextR = unpaidRut[0];
+    insight2Html = `<strong style="color:var(--amber);">Pengingat Tagihan Rutin</strong><br/><strong>${esc(nextR.name)}</strong> (${esc(rpShort(nextR.amount))}) jadwal <strong>Tgl ${nextR.dueDay}</strong> belum dicatat bulan ini.`;
+  } else {
+    insight2Icon = '✅';
+    insight2Html = `<strong style="color:var(--emerald);">Tagihan &amp; Cicilan Beres!</strong><br/>Semua cicilan &amp; jadwal tagihan rutin bulan ini sudah tercatat rapi.`;
+  }
+
+  // Insight 3: Top Expense Category or Saving Rate
+  const expByCat = {};
+  metrics.txs.filter(t => t.type === 'expense').forEach(t => {
+    expByCat[t.category] = (expByCat[t.category] || 0) + (Number(t.amount) || 0);
+  });
+  const topCat = Object.entries(expByCat).sort((a, b) => b[1] - a[1])[0];
+  let insight3Icon = '💡';
+  let insight3Html = '';
+  if (topCat && metrics.expense > 0) {
+    const share = Math.round((topCat[1] / metrics.expense) * 100);
+    insight3Html = `<strong style="color:var(--text-primary);">Pos Pengeluaran Terbesar</strong><br/><strong>${esc(topCat[0])}</strong> menyerap <strong>${share}%</strong> (${esc(rpShort(topCat[1]))}) dari pengeluaran bulan ini.`;
+  } else {
+    insight3Html = `<strong style="color:var(--text-primary);">Tips Cepat Duet</strong><br/>Ketik langsung di kotak atas seperti <code>makan 30rb gopay</code> untuk mencatat dalam 2 detik!`;
+  }
+
+  box.innerHTML = `
+    <div class="insight-item"><div class="insight-icon">${insight1Icon}</div><div>${insight1Html}</div></div>
+    <div class="insight-item"><div class="insight-icon">${insight2Icon}</div><div>${insight2Html}</div></div>
+    <div class="insight-item"><div class="insight-icon">${insight3Icon}</div><div>${insight3Html}</div></div>
+  `;
+}
+
+function renderWalletBalances() {
+  const box = document.getElementById('walletBalancesStrip');
+  if (!box) return;
+
+  const map = {};
+  state.transactions.forEach(t => {
+    const w = (t.wallet || 'Rekening Utama').trim();
+    if (!map[w]) map[w] = { inAmt: 0, outAmt: 0, count: 0 };
+    const amt = Number(t.amount) || 0;
+    if (t.type === 'income') map[w].inAmt += amt;
+    else map[w].outAmt += amt;
+    map[w].count += 1;
+  });
+
+  const entries = Object.entries(map).sort((a, b) => (b[1].inAmt - b[1].outAmt) - (a[1].inAmt - a[1].outAmt));
+  if (entries.length === 0) {
+    box.innerHTML = `<div style="font-size:0.79rem; color:var(--text-muted); padding:0.35rem 0;">Belum ada aktivitas rekening/dompet. Saat kamu mencatat transaksi (BCA, Mandiri, GoPay, Tunai), posisi tiap dompet akan muncul otomatis di sini.</div>`;
+    return;
+  }
+
+  box.innerHTML = entries.map(([wName, d]) => {
+    const net = d.inAmt - d.outAmt;
+    const col = net >= 0 ? 'var(--emerald)' : 'var(--text-secondary)';
+    return `
+      <div class="wallet-pill">
+        <div>
+          <div style="font-size:0.81rem; font-weight:700;">💳 ${esc(wName)}</div>
+          <div style="font-size:0.71rem; color:var(--text-muted);">${d.count} transaksi</div>
+        </div>
+        <div class="num" style="text-align:right;">
+          <div style="font-size:0.86rem; font-weight:800; color:${col};">${net >= 0 ? '+' : ''}${esc(rpShort(net))}</div>
+          <div style="font-size:0.69rem; color:var(--text-muted);">Keluar ${esc(rpShort(d.outAmt))}</div>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function isRoutinePaidInMonth(rut, ym = currentMonth) {
+  return Array.isArray(rut.paidMonths) && rut.paidMonths.includes(ym);
+}
+
+function renderRoutinesPreview() {
+  const box = document.getElementById('cockpitRoutinePreview');
+  if (!box) return;
+  const list = Array.isArray(state.routines) ? state.routines : [];
+  if (list.length === 0) {
+    box.innerHTML = `<div style="padding:1rem 0; font-size:0.8rem; color:var(--text-muted); text-align:center;">Belum ada jadwal tagihan/gaji rutin. Klik <strong>+ Tambah Rutin</strong> untuk menyimpan Listrik, WiFi, Kos, atau Gaji bulanan.</div>`;
+    return;
+  }
+
+  const sorted = [...list].sort((a, b) => {
+    const pa = isRoutinePaidInMonth(a, currentMonth) ? 1 : 0;
+    const pb = isRoutinePaidInMonth(b, currentMonth) ? 1 : 0;
+    return pa - pb || (a.dueDay - b.dueDay);
+  });
+
+  box.innerHTML = sorted.map(rut => {
+    const paid = isRoutinePaidInMonth(rut, currentMonth);
+    const info = TYPE_INFO[rut.type] || TYPE_INFO.expense;
+    return `
+      <div class="tx-row-item">
+        <div style="min-width:0;">
+          <div style="font-size:0.84rem; font-weight:700; display:flex; align-items:center; gap:0.4rem; flex-wrap:wrap;">
+            <span>${esc(rut.name)}</span>
+            <span class="badge ${paid ? 'badge-emerald' : 'badge-neutral'}">${paid ? 'Tercatat ✓' : `Tiap Tgl ${rut.dueDay}`}</span>
+          </div>
+          <div class="num" style="font-size:0.75rem; color:var(--text-secondary); margin-top:0.12rem;">
+            ${esc(info.label)} • ${esc(rp(rut.amount))} • ${esc(rut.wallet || 'BCA Utama')}
+          </div>
+        </div>
+        <div style="display:flex; align-items:center; gap:0.35rem;">
+          ${paid
+            ? `<span style="font-size:0.75rem; color:var(--emerald); font-weight:700;">Beres</span>`
+            : `<button type="button" class="btn btn-primary btn-sm" data-pay-rut="${esc(rut.id)}">Catat</button>`}
+          <button type="button" class="btn btn-danger-ghost btn-sm" data-del-rut="${esc(rut.id)}" title="Hapus jadwal rutin">✕</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  box.querySelectorAll('[data-pay-rut]').forEach(b => {
+    b.addEventListener('click', () => payRoutineForMonth(b.dataset.payRut));
+  });
+  box.querySelectorAll('[data-del-rut]').forEach(b => {
+    b.addEventListener('click', () => deleteRoutine(b.dataset.delRut));
+  });
+}
+
 function renderCockpit(metrics, goalData) {
+  // Show/Hide Demo Simulation Banner cleanly
+  const demoBanner = document.getElementById('demoModeBanner');
+  if (demoBanner) {
+    demoBanner.style.display = config.isSampleMode ? 'flex' : 'none';
+  }
+
+  // Update Privacy Eye Icon state
+  const eyeIcon = config.privacyMask ? '🙈' : '👁️';
+  const dEye = document.getElementById('desktopPrivacyBtn');
+  const mEye = document.getElementById('mobilePrivacyBtn');
+  if (dEye) dEye.textContent = eyeIcon;
+  if (mEye) mEye.textContent = eyeIcon;
+
   const dueInst = state.installments.filter(i => i.paidTenor < i.totalTenor || isInstallmentPaidInMonth(i, currentMonth));
   const paidInstCount = dueInst.filter(i => isInstallmentPaidInMonth(i, currentMonth)).length;
 
   // 1. HERO CARD: TOTAL SISA PENGELUARAN
   const balEl = document.getElementById('kpiBalanceVal');
-  balEl.textContent = rp(metrics.netBalance);
-  balEl.style.color = metrics.netBalance >= 0 ? 'var(--emerald)' : 'var(--coral)';
+  const effectiveRemaining = (config.monthlyBudget > 0 && metrics.income === 0)
+    ? (config.monthlyBudget - metrics.expense - metrics.installment)
+    : metrics.netBalance;
+
+  balEl.textContent = rp(effectiveRemaining);
+  balEl.style.color = effectiveRemaining >= 0 ? 'var(--emerald)' : 'var(--coral)';
 
   const totalDays = daysInMonth(currentMonth);
   const todayStr = getTodayStr();
   const remDays = todayStr.slice(0, 7) === currentMonth
     ? Math.max(1, totalDays - Number(todayStr.slice(8, 10)) + 1)
     : totalDays;
-  const dailySafe = metrics.netBalance > 0 ? Math.floor(metrics.netBalance / remDays) : 0;
+  const dailySafe = effectiveRemaining > 0 ? Math.floor(effectiveRemaining / remDays) : 0;
   const safeBadge = document.getElementById('kpiDailySafeBadge');
-  safeBadge.className = metrics.netBalance >= 0 ? 'badge badge-emerald' : 'badge badge-coral';
-  safeBadge.textContent = metrics.netBalance >= 0 ? 'Aman • Surplus' : 'Defisit';
+  safeBadge.className = effectiveRemaining >= 0 ? 'badge badge-emerald' : 'badge badge-coral';
+  safeBadge.textContent = effectiveRemaining >= 0 ? 'Aman • Surplus' : 'Defisit';
 
   const totalOutAll = metrics.expense + metrics.installment + metrics.futureAlloc;
-  document.getElementById('kpiBalanceFoot').textContent = metrics.income === 0 && totalOutAll === 0
-    ? 'Belum ada transaksi bulan ini — klik + Pendapatan atau + Pengeluaran untuk mulai.'
-    : metrics.netBalance >= 0
-      ? `Sisa anggaran aman ≈ ${rpShort(dailySafe)} / hari • Terpakai ${rpShort(totalOutAll)} dari ${rpShort(metrics.income)}`
-      : `Melebihi pendapatan sebesar ${rpShort(Math.abs(metrics.netBalance))} bulan ini`;
+  document.getElementById('kpiBalanceFoot').textContent = metrics.income === 0 && totalOutAll === 0 && !config.monthlyBudget
+    ? 'Ketik cepat di atas atau klik + Pendapatan / + Pengeluaran untuk mulai mencatat!'
+    : effectiveRemaining >= 0
+      ? `Sisa anggaran aman ≈ ${rpShort(dailySafe)} / hari • Terpakai ${rpShort(totalOutAll)}${metrics.income > 0 ? ` dari ${rpShort(metrics.income)}` : ''}`
+      : `Pengeluaran melebihi batas aman sebesar ${rpShort(Math.abs(effectiveRemaining))} bulan ini`;
 
   // Stacked Proportion Bar
-  const baseMeter = Math.max(1, metrics.income > 0 ? metrics.income : totalOutAll);
+  const baseMeter = Math.max(1, metrics.income > 0 ? metrics.income : (config.monthlyBudget > 0 ? config.monthlyBudget : totalOutAll));
   const expW = Math.min(100, (metrics.expense / baseMeter) * 100);
   const instW = Math.min(100 - expW, (metrics.installment / baseMeter) * 100);
   const savW = Math.min(100 - expW - instW, (metrics.futureAlloc / baseMeter) * 100);
-  const remW = metrics.netBalance > 0 && metrics.income > 0 ? Math.max(0, 100 - expW - instW - savW) : 0;
+  const remW = effectiveRemaining > 0 && (metrics.income > 0 || config.monthlyBudget > 0) ? Math.max(0, 100 - expW - instW - savW) : 0;
 
   const setW = (id, w) => { const el = document.getElementById(id); if (el) el.style.width = `${w.toFixed(1)}%`; };
   setW('meterSegExpense', expW);
@@ -971,12 +1365,21 @@ function renderCockpit(metrics, goalData) {
   setW('meterSegSaving', savW);
   setW('meterSegRemain', remW);
 
-  const usedPctAll = metrics.income > 0 ? Math.round((totalOutAll / metrics.income) * 100) : 0;
+  const hasBase = metrics.income > 0 || config.monthlyBudget > 0;
+  const usedPctAll = hasBase ? Math.round((totalOutAll / baseMeter) * 100) : 0;
   const heroUsedEl = document.getElementById('heroUsedSummary');
+  const heroHintEl = document.getElementById('heroBudgetHint');
+  if (heroHintEl) {
+    heroHintEl.textContent = metrics.income > 0
+      ? 'Proporsi terhadap pendapatan bulan ini'
+      : config.monthlyBudget > 0
+        ? `Proporsi terhadap anggaran ${rpShort(config.monthlyBudget)}/bln`
+        : 'Proporsi alokasi keuangan bulan ini';
+  }
   if (heroUsedEl) {
-    heroUsedEl.textContent = metrics.income > 0
+    heroUsedEl.textContent = hasBase
       ? `${usedPctAll}% terpakai • ${Math.max(0, 100 - usedPctAll)}% tersisa`
-      : 'Catat pendapatan untuk hitung rasio';
+      : 'Siap mencatat transaksi pertamamu';
   }
 
   // 2. FOUR CORE KPI CARDS: PENDAPATAN | PENGELUARAN & TAGIHAN | CICILAN | TABUNGAN
@@ -1002,7 +1405,9 @@ function renderCockpit(metrics, goalData) {
   document.getElementById('kpiSavingVal').textContent = rp(metrics.futureAlloc);
   document.getElementById('kpiSavingFoot').textContent = `Tabungan ${rpShort(metrics.saving)} • Darurat ${rpShort(metrics.emergency)} • Inv ${rpShort(metrics.investment)}`;
 
-  // 3. CHARTS & MINI TRACKERS
+  // 3. SMART INSIGHTS + WALLETS + CHARTS & MINI TRACKERS
+  renderSmartInsights(metrics);
+  renderWalletBalances();
   renderBurnRateSvg(metrics);
   renderFiveBucketRing(metrics);
 
@@ -1064,7 +1469,7 @@ function renderCockpit(metrics, goalData) {
     el.addEventListener('click', () => switchView(el.dataset.goto));
   });
 
-  // 4. CICILAN BULAN INI PREVIEW
+  // 4. CICILAN & TAGIHAN RUTIN BULAN INI PREVIEW
   const instPreviewBox = document.getElementById('cockpitInstallmentPreview');
   if (dueInst.length === 0) {
     instPreviewBox.innerHTML = `<div style="padding:1rem 0; font-size:0.8rem; color:var(--text-muted); text-align:center;">Tidak ada kontrak cicilan aktif. Klik <strong>+ Cicilan</strong> untuk mencatat cicilan baru.</div>`;
@@ -1099,6 +1504,8 @@ function renderCockpit(metrics, goalData) {
       btn.addEventListener('click', () => payInstallmentForMonth(btn.dataset.payInst));
     });
   }
+
+  renderRoutinesPreview();
 
   // 5. DAFTAR TRANSAKSI (FILTERABLE)
   renderHomeTxList(metrics);
@@ -1513,24 +1920,28 @@ function renderGoalsView(metrics, goalData) {
 
 function renderSheetConnectionMeta() {
   const sheetUrl = getEffectiveSheetUrl();
+  const hasCloud = Boolean(config.gasUrl && config.gasUrl.trim());
   const railBtn = document.getElementById('railOpenSheetBtn');
+  const topSyncBtn = document.getElementById('syncNowTopBtn');
   const settingsBtn = document.getElementById('settingsOpenSheetBtn');
   const titleEl = document.getElementById('settingsSheetTitle');
   const idCodeEl = document.getElementById('settingsSheetIdCode');
 
+  if (topSyncBtn) {
+    topSyncBtn.style.display = hasCloud ? 'inline-flex' : 'none';
+  }
+
   if (railBtn) {
-    if (sheetUrl) {
+    if (hasCloud && sheetUrl) {
       railBtn.href = sheetUrl;
       railBtn.target = '_blank';
       railBtn.rel = 'noopener noreferrer';
+      railBtn.style.display = 'inline-flex';
       railBtn.textContent = config.spreadsheetTitle
         ? `📊 Buka ${config.spreadsheetTitle} ↗`
         : '📊 Buka Google Sheets ↗';
     } else {
-      railBtn.href = '#settings';
-      railBtn.removeAttribute('target');
-      railBtn.removeAttribute('rel');
-      railBtn.textContent = '🔗 Hubungkan Google Sheets';
+      railBtn.style.display = 'none';
     }
   }
 
@@ -1545,19 +1956,17 @@ function renderSheetConnectionMeta() {
 
   if (titleEl) {
     titleEl.textContent = config.spreadsheetTitle
-      ? `Database Google Sheets: ${config.spreadsheetTitle}`
-      : 'Database Google Sheets Pribadi (100% Privasi Milikmu)';
+      ? `Terhubung ke Google Sheets: ${config.spreadsheetTitle}`
+      : 'Koneksi Google Sheets Pribadi (Opsional)';
   }
 
   if (idCodeEl) {
     if (config.gasUrl && config.spreadsheetId) {
-      idCodeEl.textContent = `Terhubung Cloud (ID: ${config.spreadsheetId})`;
+      idCodeEl.textContent = `Cloud Aktif ✓ (ID: ${config.spreadsheetId})`;
     } else if (config.gasUrl) {
-      idCodeEl.textContent = 'URL Apps Script tersimpan — Klik Tarik/Kirim Data untuk verifikasi';
-    } else if (config.spreadsheetId) {
-      idCodeEl.textContent = 'Link Sheet tersimpan — Tempelkan URL Web App Apps Script di bawah untuk aktifkan Sync';
+      idCodeEl.textContent = 'URL Apps Script tersimpan — Klik Tarik/Kirim untuk tes';
     } else {
-      idCodeEl.textContent = 'Mode Lokal Perangkat (Langsung Pakai) — Sync Google Sheets bersifat opsional';
+      idCodeEl.textContent = 'Mode Mandiri di Perangkat (Aktif — Tidak perlu Google Sheets)';
     }
   }
 }
@@ -1577,8 +1986,59 @@ function renderAll() {
 }
 
 /* ==========================================================================
-   CRUD ACTIONS: TRANSACTIONS, INSTALLMENTS & GOALS
+   CRUD ACTIONS: TRANSACTIONS, INSTALLMENTS, GOALS & ROUTINE BILLS
    ========================================================================== */
+
+function payRoutineForMonth(rutId) {
+  if (!Array.isArray(state.routines)) state.routines = [];
+  const rut = state.routines.find(r => r.id === rutId);
+  if (!rut) return;
+  if (!Array.isArray(rut.paidMonths)) rut.paidMonths = [];
+  if (rut.paidMonths.includes(currentMonth)) {
+    showToast('Jadwal rutin ini sudah tercatat pada bulan terpilih.');
+    return;
+  }
+
+  rut.paidMonths.push(currentMonth);
+  rut.paidMonths.sort();
+
+  const txDate = buildDateInMonth(currentMonth, rut.dueDay);
+  let refId = '';
+  if (['saving', 'emergency', 'investment'].includes(rut.type)) {
+    const primaryGoal = state.goals.find(g => g.type === rut.type);
+    if (primaryGoal) refId = primaryGoal.id;
+  }
+
+  state.transactions.push({
+    id: `tx_${Date.now()}`,
+    date: txDate,
+    month: currentMonth,
+    type: rut.type || 'expense',
+    category: rut.name,
+    wallet: rut.wallet || 'BCA Utama',
+    amount: Number(rut.amount) || 0,
+    note: `Jadwal rutin bulanan (${formatMonthLong(currentMonth)})`,
+    refId,
+    createdAt: new Date().toISOString()
+  });
+
+  config.isSampleMode = false;
+  saveConfig();
+  renderAll();
+  showToast(`✓ "${rut.name}" tercatat untuk ${formatMonthShort(currentMonth)}!`);
+  pushToSheets({ silent: true });
+}
+
+function deleteRoutine(rutId) {
+  if (!Array.isArray(state.routines)) return;
+  const rut = state.routines.find(r => r.id === rutId);
+  if (!rut) return;
+  if (!window.confirm(`Hapus jadwal rutin "${rut.name}"?`)) return;
+  state.routines = state.routines.filter(r => r.id !== rutId);
+  renderAll();
+  showToast(`Jadwal rutin "${rut.name}" dihapus.`);
+  saveLocalState();
+}
 
 function payInstallmentForMonth(instId) {
   const inst = state.installments.find(i => i.id === instId);
@@ -1856,8 +2316,39 @@ function closeGoalModal() {
   document.getElementById('goalModalOverlay').classList.remove('open');
 }
 
+function openRoutineModal(editId = '') {
+  const overlay = document.getElementById('routineModalOverlay');
+  const form = document.getElementById('routineForm');
+  if (!overlay || !form) return;
+  form.reset();
+  document.getElementById('routineEditId').value = editId;
+
+  if (editId && Array.isArray(state.routines)) {
+    const r = state.routines.find(x => x.id === editId);
+    if (!r) return;
+    document.getElementById('routineModalTitle').textContent = 'Edit Jadwal Rutin Bulanan';
+    document.getElementById('routineTypeSelect').value = r.type || 'expense';
+    document.getElementById('routineDueDayInput').value = r.dueDay || 5;
+    document.getElementById('routineNameInput').value = r.name || '';
+    document.getElementById('routineAmountInput').value = r.amount || '';
+    document.getElementById('routineWalletInput').value = r.wallet || 'BCA Utama';
+  } else {
+    document.getElementById('routineModalTitle').textContent = 'Tambah Tagihan / Rutin Bulanan';
+    document.getElementById('routineDueDayInput').value = 5;
+    document.getElementById('routineWalletInput').value = 'BCA Utama';
+  }
+
+  overlay.classList.add('open');
+  setTimeout(() => document.getElementById('routineNameInput').focus(), 60);
+}
+
+function closeRoutineModal() {
+  const el = document.getElementById('routineModalOverlay');
+  if (el) el.classList.remove('open');
+}
+
 /* ==========================================================================
-   NAVIGATION, THEME & EXPORT HANDLERS
+   NAVIGATION, THEME, BACKUP SHARING & EXCEL EXPORT HANDLERS
    ========================================================================== */
 
 function switchView(view) {
@@ -1886,11 +2377,12 @@ function applyTheme(theme) {
   const meta = document.getElementById('metaThemeColor');
   if (meta) meta.setAttribute('content', t === 'dark' ? '#0a1014' : '#f3f6f8');
   try { localStorage.setItem(STORAGE_THEME_KEY, t); } catch (_) {}
+  idbSet(STORAGE_THEME_KEY, t);
 }
 
 function exportCurrentMonthCsv() {
   const txs = getMonthTransactions(currentMonth);
-  const header = ['ID', 'Tanggal', 'Bulan', 'Pos', 'Kategori', 'Dompet', 'Nominal', 'Catatan'];
+  const header = ['ID', 'Tanggal', 'Bulan', 'Pos', 'Kategori', 'Dompet', 'Nominal (Rp)', 'Catatan'];
   const rows = [header];
   txs.forEach(t => {
     rows.push([
@@ -1904,7 +2396,8 @@ function exportCurrentMonthCsv() {
       t.note || ''
     ]);
   });
-  const csv = rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+  // UTF-8 BOM (\uFEFF) ensures Microsoft Excel opens Indonesian columns neatly
+  const csv = '\uFEFF' + rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -1912,7 +2405,105 @@ function exportCurrentMonthCsv() {
   a.download = `Duet-Laporan-${currentMonth}.csv`;
   a.click();
   URL.revokeObjectURL(url);
-  showToast(`⬇️ File CSV ${formatMonthLong(currentMonth)} diunduh.`);
+  showToast(`⬇️ Laporan Excel/CSV ${formatMonthLong(currentMonth)} diunduh.`);
+}
+
+function exportFullExcelCsv() {
+  const rows = [
+    ['LAPORAN LENGKAP KEUANGAN DUET', `Diekspor: ${getTodayStr()}`, config.userName ? `Pemilik: ${config.userName}` : ''],
+    [],
+    ['=== DAFTAR SELURUH TRANSAKSI ==='],
+    ['Tanggal', 'Bulan', 'Pos', 'Kategori', 'Dompet / Rekening', 'Nominal (Rp)', 'Catatan']
+  ];
+  const sortedTxs = [...state.transactions].sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  sortedTxs.forEach(t => {
+    rows.push([
+      t.date,
+      t.month || String(t.date || '').slice(0, 7),
+      (TYPE_INFO[t.type] || TYPE_INFO.expense).label,
+      t.category,
+      t.wallet || '',
+      t.amount,
+      t.note || ''
+    ]);
+  });
+
+  rows.push([], ['=== DAFTAR KONTRAK CICILAN ==='], ['Nama Cicilan', 'Jenis', 'Lembaga', 'Cicilan/Bln (Rp)', 'Tenor Terbayar', 'Total Tenor', 'Status']);
+  state.installments.forEach(i => {
+    rows.push([i.name, i.category, i.provider || '', i.monthlyAmount, i.paidTenor, i.totalTenor, i.status || 'Aktif']);
+  });
+
+  const goalData = computeGoalBalances();
+  rows.push([], ['=== POS TABUNGAN, DANA KETENANGAN & INVESTASI ==='], ['Nama Pos', 'Jenis', 'Instrumen', 'Saldo Terkumpul (Rp)', 'Target (Rp)']);
+  state.goals.forEach(g => {
+    rows.push([g.name, g.type, g.instrument || '', goalData.byGoalId[g.id] || 0, g.targetAmount || 0]);
+  });
+
+  const csv = '\uFEFF' + rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `Duet-Rekap-Lengkap-${getTodayStr()}.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+  showToast('📊 File Excel (CSV) lengkap berhasil diunduh!');
+}
+
+function buildBackupPayloadBlob() {
+  const payload = {
+    app: 'Duet',
+    exportedAt: new Date().toISOString(),
+    profile: { userName: config.userName || '', monthlyBudget: config.monthlyBudget || 0 },
+    ...state
+  };
+  return new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+}
+
+function downloadBackupJson() {
+  const blob = buildBackupPayloadBlob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `duet-backup-${getTodayStr()}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+  showToast('💾 File backup Duet berhasil disimpan ke perangkat!');
+}
+
+async function shareBackupJson() {
+  const filename = `duet-backup-${getTodayStr()}.json`;
+  const blob = buildBackupPayloadBlob();
+  try {
+    const file = new File([blob], filename, { type: 'application/json' });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({
+        title: `Backup Keuangan Duet (${getTodayStr()})`,
+        text: 'File cadangan data aplikasi keuangan Duet.',
+        files: [file]
+      });
+      showToast('📤 Backup berhasil dibagikan!');
+      return;
+    }
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+  }
+  downloadBackupJson();
+}
+
+function startFreshCleanData({ skipConfirm = false } = {}) {
+  if (!skipConfirm && !window.confirm('Mulai bersih dari nol? Seluruh angka contoh akan dikosongkan agar kamu bisa mulai mencatat uangmu sendiri.')) {
+    return;
+  }
+  state = clone(CLEAN_STARTER_STATE);
+  config.isSampleMode = false;
+  config.onboarded = true;
+  currentMonth = getTodayStr().slice(0, 7);
+  saveLocalState();
+  saveConfig();
+  renderAll();
+  pushToSheets({ silent: true });
+  showToast('🚀 Siap! Sekarang kamu bisa mulai mencatat keuanganmu sendiri.');
 }
 
 /* ==========================================================================
@@ -1920,10 +2511,27 @@ function exportCurrentMonthCsv() {
    ========================================================================== */
 
 async function initApp() {
+  // Recover from IndexedDB automatically if localStorage was wiped by mobile browser
+  if (!hadSavedLocalState) {
+    const [idbState, idbCfg] = await Promise.all([
+      idbGet(STORAGE_STATE_KEY),
+      idbGet(STORAGE_CFG_KEY)
+    ]);
+    if (idbState && Array.isArray(idbState.transactions)) {
+      state = normalizeState(idbState);
+      hadSavedLocalState = true;
+    }
+    if (idbCfg && typeof idbCfg === 'object') {
+      config = { ...config, ...idbCfg };
+    }
+  }
+
+  requestDevicePersistence();
+
   // Theme init
   let savedTheme = 'dark';
   try {
-    savedTheme = localStorage.getItem(STORAGE_THEME_KEY) || localStorage.getItem(LEGACY_THEME_KEY) || 'dark';
+    savedTheme = localStorage.getItem(STORAGE_THEME_KEY) || localStorage.getItem(LEGACY_THEME_KEY) || (await idbGet(STORAGE_THEME_KEY)) || 'dark';
   } catch (_) {}
   applyTheme(savedTheme);
 
@@ -1935,23 +2543,195 @@ async function initApp() {
   document.getElementById('mobileThemeBtn').addEventListener('click', toggleTheme);
   document.getElementById('mobileSettingsBtn').addEventListener('click', () => switchView('settings'));
 
-  const railSheetBtn = document.getElementById('railOpenSheetBtn');
-  if (railSheetBtn) {
-    railSheetBtn.addEventListener('click', (e) => {
-      if (!getEffectiveSheetUrl()) {
-        e.preventDefault();
-        switchView('settings');
-        showToast('Hubungkan Google Sheets milikmu dalam 1 menit di halaman ini.');
-      }
-    });
+  // Privacy Balance Mask Toggle (👁️ / 🙈)
+  const togglePrivacy = () => {
+    config.privacyMask = !config.privacyMask;
+    saveConfig();
+    renderAll();
+    showToast(config.privacyMask ? '🙈 Nominal saldo disamarkan' : '👁️ Nominal saldo ditampilkan');
+  };
+  document.getElementById('desktopPrivacyBtn').addEventListener('click', togglePrivacy);
+  document.getElementById('mobilePrivacyBtn').addEventListener('click', togglePrivacy);
+
+  // App PIN Lock check on startup
+  if (config.appLockPin && config.appLockPin.trim()) {
+    const lockOv = document.getElementById('appLockOverlay');
+    if (lockOv) {
+      lockOv.classList.add('open');
+      setTimeout(() => document.getElementById('appLockUnlockInput')?.focus(), 80);
+    }
   }
 
-  // Populate Apps Script settings & preview
+  document.getElementById('appLockForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const entered = document.getElementById('appLockUnlockInput').value.trim();
+    if (entered === String(config.appLockPin || '').trim()) {
+      document.getElementById('appLockOverlay').classList.remove('open');
+      document.getElementById('appLockUnlockInput').value = '';
+      showToast('🔓 Selamat datang kembali!');
+    } else {
+      showToast('⚠️ PIN tidak sesuai, coba lagi.');
+      document.getElementById('appLockUnlockInput').value = '';
+      document.getElementById('appLockUnlockInput').focus();
+    }
+  });
+
+  // Populate Profile & Budget inputs in Settings
+  const syncProfileInputs = () => {
+    const pName = document.getElementById('profileNameInput');
+    const pBud = document.getElementById('monthlyBudgetInput');
+    const pLock = document.getElementById('appLockPinInput');
+    if (pName) pName.value = config.userName || '';
+    if (pBud) pBud.value = config.monthlyBudget > 0 ? config.monthlyBudget : '';
+    if (pLock) pLock.value = config.appLockPin || '';
+  };
+  syncProfileInputs();
+
+  document.getElementById('saveProfileBtn').addEventListener('click', () => {
+    config.userName = document.getElementById('profileNameInput').value.trim();
+    config.monthlyBudget = Math.max(0, Number(document.getElementById('monthlyBudgetInput').value) || 0);
+    config.appLockPin = document.getElementById('appLockPinInput').value.trim();
+    config.onboarded = true;
+    saveConfig();
+    renderAll();
+    showToast('✓ Profil, anggaran & keamanan berhasil disimpan!');
+  });
+
+  // Welcome Onboarding Modal for First-Time Visitors (only if never onboarded & no custom cloud/local edits)
+  if (!config.onboarded && !hadSavedLocalState && !config.gasUrl) {
+    const obModal = document.getElementById('onboardingModalOverlay');
+    if (obModal) obModal.classList.add('open');
+  }
+
+  document.querySelectorAll('.onboard-budget-chip').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.getElementById('onboardBudgetInput').value = btn.dataset.bval;
+    });
+  });
+
+  document.getElementById('onboardStartFreshBtn').addEventListener('click', () => {
+    config.userName = document.getElementById('onboardNameInput').value.trim();
+    config.monthlyBudget = Math.max(0, Number(document.getElementById('onboardBudgetInput').value) || 0);
+    document.getElementById('onboardingModalOverlay').classList.remove('open');
+    syncProfileInputs();
+    startFreshCleanData({ skipConfirm: true });
+  });
+
+  document.getElementById('onboardTrySampleBtn').addEventListener('click', () => {
+    config.userName = document.getElementById('onboardNameInput').value.trim();
+    config.monthlyBudget = Math.max(0, Number(document.getElementById('onboardBudgetInput').value) || 0);
+    config.onboarded = true;
+    config.isSampleMode = true;
+    state = clone(SAMPLE_STATE);
+    currentMonth = '2026-12';
+    saveLocalState();
+    saveConfig();
+    syncProfileInputs();
+    document.getElementById('onboardingModalOverlay').classList.remove('open');
+    renderAll();
+    showToast('👀 Menampilkan contoh simulasi. Klik "Mulai Data Saya" kapan saja!');
+  });
+
+  document.getElementById('startFreshFromBannerBtn').addEventListener('click', () => {
+    startFreshCleanData({ skipConfirm: false });
+  });
+
+  // Smart Natural Language Quick-Input Bar ("kopi 25rb gopay")
+  const smartInp = document.getElementById('smartQuickInput');
+  const smartPrev = document.getElementById('smartQuickPreviewText');
+  const defaultSmartHint = '💡 Ketik nama + nominal singkat (<code>25rb</code>, <code>1,5jt</code>) — kategori &amp; rekening terdeteksi otomatis!';
+
+  const updateSmartPreview = () => {
+    const val = smartInp.value.trim();
+    if (!val) {
+      smartPrev.innerHTML = defaultSmartHint;
+      return;
+    }
+    const parsed = parseSmartQuickInput(val);
+    if (!parsed || parsed.amount <= 0) {
+      smartPrev.innerHTML = '✍️ Tambahkan nominal angka, misalnya: <code>35rb</code> atau <code>1,2jt</code>';
+      return;
+    }
+    const info = TYPE_INFO[parsed.type] || TYPE_INFO.expense;
+    smartPrev.innerHTML = `✨ Terdeteksi: <strong style="color:${info.color};">${esc(info.label)}</strong> • <strong>${esc(parsed.category)}</strong> • <strong class="num">${esc(rp(parsed.amount))}</strong> • 💳 ${esc(parsed.wallet)}`;
+  };
+
+  smartInp.addEventListener('input', updateSmartPreview);
+
+  document.querySelectorAll('[data-smart-ex]').forEach(chip => {
+    chip.addEventListener('click', () => {
+      smartInp.value = chip.dataset.smartEx;
+      updateSmartPreview();
+      smartInp.focus();
+    });
+  });
+
+  document.getElementById('smartQuickForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const parsed = parseSmartQuickInput(smartInp.value);
+    if (!parsed || parsed.amount <= 0) {
+      showToast('⚠️ Sertakan nominal uang, contoh: "kopi 25rb gopay"');
+      smartInp.focus();
+      return;
+    }
+
+    if (config.isSampleMode) {
+      // keep user edits, clear sample banner once they start recording
+      config.isSampleMode = false;
+      saveConfig();
+    }
+
+    const today = getTodayStr();
+    const txDate = today.slice(0, 7) === currentMonth ? today : `${currentMonth}-01`;
+    let refId = '';
+    if (['saving', 'emergency', 'investment'].includes(parsed.type)) {
+      const primaryG = state.goals.find(g => g.type === parsed.type);
+      if (primaryG) refId = primaryG.id;
+    }
+
+    state.transactions.push({
+      id: `tx_${Date.now()}`,
+      date: txDate,
+      month: txDate.slice(0, 7),
+      type: parsed.type,
+      category: parsed.category,
+      wallet: parsed.wallet,
+      amount: parsed.amount,
+      note: parsed.note,
+      refId,
+      createdAt: new Date().toISOString()
+    });
+
+    smartInp.value = '';
+    updateSmartPreview();
+    saveLocalState();
+    renderAll();
+    pushToSheets({ silent: true });
+    showToast(`⚡ Tersimpan: ${parsed.category} (${rp(parsed.amount)})!`);
+  });
+
+  // Obligation Tabs on Beranda (Cicilan vs Tagihan Rutin)
+  document.querySelectorAll('#homeObligationTabs [data-ob-tab]').forEach(tabBtn => {
+    tabBtn.addEventListener('click', () => {
+      homeObTab = tabBtn.dataset.obTab;
+      document.querySelectorAll('#homeObligationTabs [data-ob-tab]').forEach(b => {
+        b.classList.toggle('active', b === tabBtn);
+      });
+      document.getElementById('homeInstallmentsPane').style.display = homeObTab === 'installments' ? 'block' : 'none';
+      document.getElementById('homeRoutinesPane').style.display = homeObTab === 'routines' ? 'block' : 'none';
+    });
+  });
+
+  // Populate Apps Script settings & preview (inside collapsed Advanced details)
   document.getElementById('gasUrlInput').value = config.gasUrl || '';
   document.getElementById('gasPinInput').value = config.gasPin || '';
   const sheetUrlInp = document.getElementById('sheetUrlInput');
   if (sheetUrlInp) sheetUrlInp.value = getEffectiveSheetUrl();
   document.getElementById('gasCodePreviewBox').textContent = buildEmbeddedGasCode(config.gasPin || '');
+  if (config.gasUrl) {
+    const adv = document.getElementById('advancedSheetsDetails');
+    if (adv) adv.open = true;
+  }
 
   document.getElementById('gasPinInput').addEventListener('input', (e) => {
     document.getElementById('gasCodePreviewBox').textContent = buildEmbeddedGasCode(e.target.value.trim());
@@ -1978,6 +2758,9 @@ async function initApp() {
   document.getElementById('mobileFabAddTx').addEventListener('click', () => openTxModal());
   document.getElementById('heroQuickIncomeBtn').addEventListener('click', () => openTxModal({ presetType: 'income' }));
   document.getElementById('heroQuickExpenseBtn').addEventListener('click', () => openTxModal({ presetType: 'expense' }));
+  document.getElementById('quickAddRoutineTopBtn').addEventListener('click', () => openRoutineModal());
+  document.getElementById('openAddRoutineBtn').addEventListener('click', () => openRoutineModal());
+  document.getElementById('quickBackupRailBtn').addEventListener('click', downloadBackupJson);
 
   // Clickable 4 Core KPI Cards on Beranda
   document.getElementById('cardKpiIncome').addEventListener('click', () => openTxModal({ presetType: 'income' }));
@@ -2007,13 +2790,9 @@ async function initApp() {
   document.getElementById('openAddInstallmentBtn').addEventListener('click', () => openInstModal());
   document.getElementById('openAddGoalBtn').addEventListener('click', () => openGoalModal());
 
-  // Sync buttons
+  // Optional Cloud Sync buttons
   document.getElementById('syncNowTopBtn').addEventListener('click', async () => {
-    if (!getActiveEndpoint()) {
-      switchView('settings');
-      showToast('Tempelkan URL Web App Apps Script untuk sinkronisasi cloud.');
-      return;
-    }
+    if (!getActiveEndpoint()) return;
     if (config.pendingSync) await pushToSheets();
     else await pullFromSheets();
   });
@@ -2042,8 +2821,8 @@ async function initApp() {
     if (config.gasUrl) {
       await pullFromSheets();
     } else {
-      setSyncStatus('offline', 'Mode Lokal Perangkat');
-      showToast('Konfigurasi disimpan.');
+      setSyncStatus('offline', 'Tersimpan Otomatis ✓');
+      showToast('Mode Mandiri aktif — data tersimpan otomatis di perangkat.');
       renderAll();
     }
   });
@@ -2124,6 +2903,9 @@ async function initApp() {
 
     if (!date || !category || amount <= 0) return;
 
+    config.isSampleMode = false;
+    saveConfig();
+
     if (editId) {
       const idx = state.transactions.findIndex(t => t.id === editId);
       if (idx !== -1) {
@@ -2141,7 +2923,6 @@ async function initApp() {
       }
       showToast('✓ Transaksi diperbarui.');
     } else {
-      // If linked to an installment contract, mark it paid for that month too
       if (selectedTxType === 'installment' && linkedId) {
         const inst = state.installments.find(i => i.id === linkedId);
         if (inst) {
@@ -2206,6 +2987,9 @@ async function initApp() {
 
     if (!name || monthlyAmount <= 0) return;
 
+    config.isSampleMode = false;
+    saveConfig();
+
     if (editId) {
       const idx = state.installments.findIndex(i => i.id === editId);
       if (idx !== -1) {
@@ -2255,6 +3039,9 @@ async function initApp() {
 
     if (!name) return;
 
+    config.isSampleMode = false;
+    saveConfig();
+
     if (editId) {
       const idx = state.goals.findIndex(g => g.id === editId);
       if (idx !== -1) {
@@ -2274,17 +3061,64 @@ async function initApp() {
     pushToSheets({ silent: true });
   });
 
-  // JSON Backup / Restore / Reset
-  document.getElementById('exportJsonBtn').addEventListener('click', () => {
-    const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `duet-backup-${getTodayStr()}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-    showToast('💾 File backup JSON berhasil diunduh.');
+  // Modal 4: Routine Bills / Income events
+  document.getElementById('closeRoutineModalBtn').addEventListener('click', closeRoutineModal);
+  document.getElementById('cancelRoutineModalBtn').addEventListener('click', closeRoutineModal);
+  document.getElementById('routineModalOverlay').addEventListener('click', (e) => {
+    if (e.target.id === 'routineModalOverlay') closeRoutineModal();
   });
+
+  document.getElementById('routineForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (!Array.isArray(state.routines)) state.routines = [];
+    const editId = document.getElementById('routineEditId').value;
+    const type = document.getElementById('routineTypeSelect').value;
+    const dueDay = Math.min(31, Math.max(1, Number(document.getElementById('routineDueDayInput').value) || 5));
+    const name = document.getElementById('routineNameInput').value.trim();
+    const amount = Number(document.getElementById('routineAmountInput').value) || 0;
+    const wallet = document.getElementById('routineWalletInput').value.trim() || 'BCA Utama';
+
+    if (!name || amount <= 0) return;
+
+    config.isSampleMode = false;
+    saveConfig();
+
+    if (editId) {
+      const idx = state.routines.findIndex(r => r.id === editId);
+      if (idx !== -1) {
+        state.routines[idx] = { ...state.routines[idx], type, dueDay, name, amount, wallet };
+      }
+      showToast('✓ Jadwal rutin diperbarui.');
+    } else {
+      state.routines.push({
+        id: `rut_${Date.now()}`,
+        name,
+        type,
+        amount,
+        dueDay,
+        wallet,
+        paidMonths: []
+      });
+      showToast(`✓ Jadwal rutin "${name}" ditambahkan!`);
+    }
+
+    // Switch obligation preview to Tagihan Rutin tab so user sees it immediately
+    homeObTab = 'routines';
+    document.querySelectorAll('#homeObligationTabs [data-ob-tab]').forEach(b => {
+      b.classList.toggle('active', b.dataset.obTab === 'routines');
+    });
+    document.getElementById('homeInstallmentsPane').style.display = 'none';
+    document.getElementById('homeRoutinesPane').style.display = 'block';
+
+    closeRoutineModal();
+    saveLocalState();
+    renderAll();
+  });
+
+  // Backup / Share / Excel / Restore / Reset
+  document.getElementById('exportJsonBtn').addEventListener('click', downloadBackupJson);
+  document.getElementById('shareBackupBtn').addEventListener('click', shareBackupJson);
+  document.getElementById('exportFullExcelBtn').addEventListener('click', exportFullExcelCsv);
 
   document.getElementById('importJsonInput').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
@@ -2292,16 +3126,21 @@ async function initApp() {
     try {
       const txt = await file.text();
       const parsed = JSON.parse(txt);
-      if (!Array.isArray(parsed.transactions)) throw new Error('Format JSON tidak valid');
-      state = {
-        transactions: parsed.transactions,
-        installments: Array.isArray(parsed.installments) ? parsed.installments : [],
-        goals: Array.isArray(parsed.goals) ? parsed.goals : []
-      };
+      if (!Array.isArray(parsed.transactions)) throw new Error('Format file backup tidak valid');
+      state = normalizeState(parsed);
+      if (parsed.profile) {
+        if (parsed.profile.userName) config.userName = parsed.profile.userName;
+        if (parsed.profile.monthlyBudget) config.monthlyBudget = Number(parsed.profile.monthlyBudget) || 0;
+      }
+      config.isSampleMode = false;
+      config.onboarded = true;
+      saveLocalState();
+      saveConfig();
+      syncProfileInputs();
       ensureInitialMonth();
       renderAll();
       await pushToSheets({ silent: true });
-      showToast('✓ Data backup berhasil dipulihkan!');
+      showToast('✓ Seluruh data backup berhasil dipulihkan!');
     } catch (err) {
       showToast(`⚠️ Gagal membaca file: ${err.message}`);
     }
@@ -2309,31 +3148,19 @@ async function initApp() {
   });
 
   document.getElementById('clearToZeroBtn').addEventListener('click', () => {
-    if (!window.confirm('Mulai dari nol? Semua transaksi & cicilan contoh akan dibersihkan (termasuk di Google Sheets jika terhubung) agar kamu bisa langsung mengisi data pribadimu.')) {
-      return;
-    }
-    state = {
-      transactions: [],
-      installments: [],
-      goals: [
-        { id: 'pos_emg_1', type: 'emergency',  name: 'Dana Ketenangan Darurat',    instrument: 'Rekening Darurat', initialBalance: 0, targetAmount: 30000000, priority: 'Utama',  note: 'Target 6x biaya hidup bulanan' },
-        { id: 'pos_inv_1', type: 'investment', name: 'Portofolio Investasi Utama', instrument: 'Reksadana / Emas', initialBalance: 0, targetAmount: 50000000, priority: 'Utama',  note: 'Pertumbuhan aset jangka panjang' },
-        { id: 'pos_sav_1', type: 'saving',     name: 'Tabungan Tujuan (Sinking)',  instrument: 'Rekening Tabungan',initialBalance: 0, targetAmount: 10000000, priority: 'Tinggi', note: 'Kebutuhan tahunan & rencana' }
-      ]
-    };
-    currentMonth = getTodayStr().slice(0, 7);
-    renderAll();
-    pushToSheets({ silent: true });
-    showToast('🧹 Data contoh dibersihkan — siap mulai mencatat keuanganmu!');
+    startFreshCleanData({ skipConfirm: false });
   });
 
   document.getElementById('restoreSampleBtn').addEventListener('click', () => {
-    if (!window.confirm('Muat kembali data simulasi contoh?')) return;
+    if (!window.confirm('Tampilkan kembali data contoh simulasi?')) return;
     state = clone(SAMPLE_STATE);
+    config.isSampleMode = true;
     currentMonth = '2026-12';
+    saveLocalState();
+    saveConfig();
     renderAll();
     pushToSheets({ silent: true });
-    showToast('↺ Data contoh berhasil dimuat kembali.');
+    showToast('👀 Data contoh simulasi ditampilkan.');
   });
 
   // Keyboard shortcuts on PC (N = New Transaction, C = New Cicilan, Esc = Close Modal)
@@ -2344,6 +3171,7 @@ async function initApp() {
       closeTxModal();
       closeInstModal();
       closeGoalModal();
+      closeRoutineModal();
       return;
     }
     if (inInput || e.metaKey || e.ctrlKey || e.altKey) return;
@@ -2369,7 +3197,7 @@ async function initApp() {
       await deferredPwaPrompt.userChoice;
       deferredPwaPrompt = null;
     } else {
-      showToast('Gunakan menu browser (⋮ atau Share) → "Add to Home Screen / Install App".');
+      showToast('Klik menu titik tiga browser (⋮) atau tombol Share → "Add to Home Screen / Install App".');
     }
   });
 
@@ -2377,19 +3205,19 @@ async function initApp() {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
-  // Initial render from fast local storage first
+  // Initial render from fast local/IndexedDB storage
   ensureInitialMonth();
   renderAll();
 
-  // Detect live Google Sheets connection (Apps Script URL or local CLI bridge)
+  // Detect optional cloud sync only if user opted in
   await detectLocalBridge();
   if (getActiveEndpoint()) {
     await pullFromSheets({ silent: true });
   } else {
-    setSyncStatus('offline', 'Siap Sync Google Sheets');
+    setSyncStatus('offline', 'Tersimpan Otomatis ✓');
   }
 
-  // Auto-flush offline queue when internet reconnects
+  // Auto-flush offline queue if user enabled optional cloud sync
   window.addEventListener('online', () => {
     if (config.pendingSync && getActiveEndpoint()) {
       pushToSheets({ silent: true });
