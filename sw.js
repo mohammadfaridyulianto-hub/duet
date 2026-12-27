@@ -1,9 +1,11 @@
-const CACHE_NAME = 'duet-app-v4';
+const CACHE_NAME = 'duet-app-v5';
 const APP_SHELL = [
   './',
   './index.html',
   './manifest.webmanifest',
   './assets/styles.css',
+  './assets/config.js',
+  './assets/cloud.js',
   './assets/app.js',
   './assets/icon.svg',
   './assets/icon-192.png',
@@ -31,9 +33,11 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
-  // Never cache Google Apps Script or live API calls
+  // Never cache Supabase Auth/DB, Google Apps Script, or live API calls
   if (
     url.pathname.startsWith('/api/') ||
+    url.hostname.includes('supabase.co') ||
+    url.hostname.includes('supabase.in') ||
     url.hostname.includes('script.google.com') ||
     url.hostname.includes('googleusercontent.com')
   ) {

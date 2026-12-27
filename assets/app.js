@@ -1,7 +1,32 @@
 /* ==========================================================================
-   DUET — CORE ENGINE (WEB APP & PWA + MULTI-USER GOOGLE SHEETS SYNC)
-   Arsitektur Bring-Your-Own-Sheet: 100% Privasi di Google Drive Pengguna
+   DUET — CORE ENGINE (WEB APP & PWA + SUPABASE CLOUD + LICENSE SYSTEM)
+   Offline-First IndexedDB + Optional Cloud Auth/Sync & License Gate
    ========================================================================== */
+
+import {
+  isCloudConfigured,
+  getStoreMeta,
+  getSession,
+  getProfile,
+  getLastSyncedAt,
+  isLicenseActive,
+  getPlanLabel,
+  initCloudSession,
+  fetchProfile,
+  signUpWithEmail,
+  signInWithEmail,
+  signInWithGoogle,
+  sendPasswordReset,
+  signOutCloud,
+  redeemLicenseCode,
+  pullCloudAppData,
+  pushCloudAppDataImmediate,
+  scheduleCloudPush,
+  adminGetStats,
+  adminListLicenses,
+  adminGenerateLicenses,
+  adminRevokeLicense
+} from './cloud.js';
 
 const STORAGE_STATE_KEY = 'duet_state_v1';
 const STORAGE_CFG_KEY = 'duet_config_v1';
@@ -333,11 +358,41 @@ function loadLocalState() {
   return clone(CLEAN_STARTER_STATE);
 }
 
+let suppressCloudPush = false;
+let lastGeneratedCodes = [];
+let lastGeneratedPlan = 'lifetime';
+let allAdminLicenses = [];
+let authMode = 'login';
+
+function triggerCloudAutoSync() {
+  if (suppressCloudPush || !isCloudConfigured() || !getSession() || !isLicenseActive()) return;
+  setSyncStatus('syncing', 'Menyimpan ke Cloud...');
+  scheduleCloudPush(
+    () => state,
+    () => ({
+      userName: config.userName,
+      monthlyBudget: config.monthlyBudget,
+      privacyMask: config.privacyMask
+    }),
+    {
+      onDone: (res) => {
+        if (res && res.ok) {
+          setSyncStatus('live', 'Cloud Sync ✓');
+          updateCloudAccountUI();
+        } else if (res && !res.queued) {
+          setSyncStatus('error', 'Antrean Lokal (Offline)');
+        }
+      }
+    }
+  );
+}
+
 function saveLocalState() {
   try {
     localStorage.setItem(STORAGE_STATE_KEY, JSON.stringify(state));
   } catch (_) {}
   idbSet(STORAGE_STATE_KEY, clone(state));
+  triggerCloudAutoSync();
 }
 
 function loadConfig() {
@@ -382,6 +437,7 @@ function saveConfig() {
     localStorage.setItem(STORAGE_CFG_KEY, JSON.stringify(config));
   } catch (_) {}
   idbSet(STORAGE_CFG_KEY, clone(config));
+  triggerCloudAutoSync();
 }
 
 let state = loadLocalState();
@@ -817,7 +873,8 @@ function updateHeaderForView() {
     installments: ['KEWAJIBAN & PROGRES TENOR', `Cicilan (${mLong})`],
     transactions: ['CATATAN KELUAR-MASUK & FILTER', `Daftar Transaksi ${mLong}`],
     goals:        ['TABUNGAN, DANA KETENANGAN & INVESTASI', 'Tabungan & Aset'],
-    settings:     ['APLIKASI MANDIRI & PRIVASI', 'Pengaturan, Profil & Backup']
+    settings:     ['AKUN CLOUD, PRIVASI & BACKUP', 'Pengaturan, Profil & Backup'],
+    admin:        ['MANAJEMEN PENJUALAN & KODE AKTIVASI', 'Panel Penjual (Admin Lisensi)']
   };
   const [ey, hd] = titles[activeView] || titles.cockpit;
   if (eyebrow) eyebrow.textContent = ey;
@@ -2684,8 +2741,8 @@ async function initApp() {
     showToast('✓ Profil, anggaran & keamanan berhasil disimpan!');
   });
 
-  // Welcome Onboarding Modal for First-Time Visitors (only if never onboarded & no custom cloud/local edits)
-  if (!config.onboarded && !hadSavedLocalState && !config.gasUrl) {
+  // Welcome Onboarding Modal for First-Time Visitors (only in standalone local mode when Cloud Auth is off)
+  if (!isCloudConfigured() && !config.onboarded && !hadSavedLocalState && !config.gasUrl) {
     const obModal = document.getElementById('onboardingModalOverlay');
     if (obModal) obModal.classList.add('open');
   }
@@ -3288,19 +3345,532 @@ async function initApp() {
   ensureInitialMonth();
   renderAll();
 
-  // Detect optional cloud sync only if user opted in
-  await detectLocalBridge();
-  if (getActiveEndpoint()) {
-    await pullFromSheets({ silent: true });
+  // Wire Cloud Auth, License Gate & Seller Admin Panel
+  wireCloudAuthAndAdminUI();
+
+  if (isCloudConfigured()) {
+    const { session, profile } = await initCloudSession({
+      onAuthChange: async ({ event, session: s, profile: p }) => {
+        if (event === 'SIGNED_OUT' || !s) {
+          applyCloudGateState(null, null);
+        } else if (event === 'SIGNED_IN' || event === 'USER_UPDATED') {
+          await applyCloudGateState(s, p);
+        }
+      }
+    });
+    await applyCloudGateState(session, profile);
   } else {
-    setSyncStatus('offline', 'Tersimpan Otomatis ✓');
+    updateCloudAccountUI();
+    // Detect optional Google Sheets sync only if user opted in
+    await detectLocalBridge();
+    if (getActiveEndpoint()) {
+      await pullFromSheets({ silent: true });
+    } else {
+      setSyncStatus('offline', 'Tersimpan Otomatis ✓');
+    }
   }
 
-  // Auto-flush offline queue if user enabled optional cloud sync
-  window.addEventListener('online', () => {
-    if (config.pendingSync && getActiveEndpoint()) {
+  // Auto-flush offline queue when internet reconnects
+  window.addEventListener('online', async () => {
+    if (isCloudConfigured() && getSession() && isLicenseActive()) {
+      const res = await pushCloudAppDataImmediate(state, {
+        userName: config.userName,
+        monthlyBudget: config.monthlyBudget,
+        privacyMask: config.privacyMask
+      });
+      if (res.ok) {
+        setSyncStatus('live', 'Cloud Sync ✓');
+        updateCloudAccountUI();
+      }
+    } else if (config.pendingSync && getActiveEndpoint()) {
       pushToSheets({ silent: true });
     }
+  });
+}
+
+/* ==========================================================================
+   CLOUD AUTH GATE, LICENSE ACTIVATION & SELLER ADMIN CONTROLLERS
+   ========================================================================== */
+
+let activeSyncedUid = null;
+
+function setAuthAlert(boxId, type, msg) {
+  const box = document.getElementById(boxId);
+  if (!box) return;
+  if (!msg) {
+    box.className = 'auth-alert';
+    box.textContent = '';
+    return;
+  }
+  box.className = `auth-alert show ${type}`;
+  box.textContent = msg;
+}
+
+function updateCloudAccountUI() {
+  const badge = document.getElementById('cloudPlanBadge');
+  const subtitle = document.getElementById('cloudAccountSubtitle');
+  const detailBar = document.getElementById('cloudAccountDetailBar');
+  const emailEl = document.getElementById('cloudUserEmailText');
+  const syncEl = document.getElementById('cloudLastSyncText');
+  const syncBtn = document.getElementById('cloudSyncNowBtn');
+  const signOutBtn = document.getElementById('cloudSignOutBtn');
+  const adminNav = document.getElementById('navBtnAdmin');
+  const adminSettingsBtn = document.getElementById('openAdminFromSettingsBtn');
+
+  if (!isCloudConfigured()) {
+    if (badge) { badge.className = 'badge badge-neutral'; badge.textContent = 'Mode Lokal'; }
+    if (subtitle) subtitle.innerHTML = 'Isi <code>supabaseUrl</code> &amp; <code>supabaseAnonKey</code> di <code>assets/config.js</code> (panduan di <code>SUPABASE_SETUP.md</code>) untuk mengaktifkan Login, Kode Lisensi &amp; Sync otomatis HP ↔ PC.';
+    if (detailBar) detailBar.style.display = 'none';
+    if (syncBtn) syncBtn.style.display = 'none';
+    if (signOutBtn) signOutBtn.style.display = 'none';
+    if (adminNav) adminNav.style.display = 'none';
+    if (adminSettingsBtn) adminSettingsBtn.style.display = 'none';
+    return;
+  }
+
+  const session = getSession();
+  const profile = getProfile();
+  const isAdmin = Boolean(profile?.is_admin);
+
+  if (adminNav) adminNav.style.display = isAdmin ? 'flex' : 'none';
+  if (adminSettingsBtn) adminSettingsBtn.style.display = isAdmin ? 'inline-flex' : 'none';
+
+  if (!session) {
+    if (badge) { badge.className = 'badge badge-amber'; badge.textContent = 'Belum Login'; }
+    if (detailBar) detailBar.style.display = 'none';
+    if (syncBtn) syncBtn.style.display = 'none';
+    if (signOutBtn) signOutBtn.style.display = 'none';
+    return;
+  }
+
+  const active = isLicenseActive(profile);
+  if (badge) {
+    badge.className = isAdmin ? 'badge badge-amber' : active ? 'badge badge-emerald' : 'badge badge-coral';
+    badge.textContent = isAdmin ? '👑 Admin / Penjual' : active ? `✓ ${getPlanLabel(profile)}` : 'Lisensi Belum Aktif';
+  }
+  if (subtitle) {
+    subtitle.textContent = 'Seluruh transaksi, cicilan, tagihan rutin & tabunganmu tersinkron otomatis ke Cloud secara aman dan terenkripsi.';
+  }
+  if (detailBar) detailBar.style.display = 'flex';
+  if (emailEl) emailEl.textContent = session.user?.email || profile?.email || '-';
+  if (syncEl) {
+    const last = getLastSyncedAt();
+    syncEl.textContent = last
+      ? `Tersinkron ${new Date(last).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}`
+      : 'Siap sinkron';
+  }
+  if (syncBtn) syncBtn.style.display = active ? 'inline-flex' : 'none';
+  if (signOutBtn) signOutBtn.style.display = 'inline-flex';
+}
+
+async function applyCloudGateState(session, profile) {
+  const authOv = document.getElementById('authGateOverlay');
+  const licOv = document.getElementById('licenseGateOverlay');
+  const licEmail = document.getElementById('licUserEmail');
+  const storeMeta = getStoreMeta();
+
+  // Configure optional Buy & WA buttons on License Gate
+  const buyBtn = document.getElementById('licenseBuyBtn');
+  const waBtn = document.getElementById('licenseWaBtn');
+  if (buyBtn) {
+    if (storeMeta.buyUrl) {
+      buyBtn.href = storeMeta.buyUrl;
+      buyBtn.style.display = 'inline-flex';
+    } else {
+      buyBtn.style.display = 'none';
+    }
+  }
+  if (waBtn) {
+    if (storeMeta.supportWa) {
+      const msg = encodeURIComponent(`Halo Admin Duet, saya sudah daftar akun (${session?.user?.email || ''}) dan ingin mendapatkan kode aktivasi lisensi.`);
+      waBtn.href = `https://wa.me/${storeMeta.supportWa}?text=${msg}`;
+      waBtn.style.display = 'inline-flex';
+    } else {
+      waBtn.style.display = 'none';
+    }
+  }
+
+  updateCloudAccountUI();
+
+  if (!session) {
+    activeSyncedUid = null;
+    if (licOv) licOv.classList.remove('open');
+    if (authOv) authOv.classList.add('open');
+    setSyncStatus('offline', 'Menunggu Login');
+    return;
+  }
+
+  if (authOv) authOv.classList.remove('open');
+
+  if (!isLicenseActive(profile)) {
+    if (licEmail) licEmail.textContent = session.user?.email || '-';
+    if (licOv) licOv.classList.add('open');
+    setSyncStatus('offline', 'Lisensi Belum Aktif');
+    return;
+  }
+
+  if (licOv) licOv.classList.remove('open');
+
+  // Pull user's cloud data once per login
+  if (activeSyncedUid !== session.user.id) {
+    activeSyncedUid = session.user.id;
+    await pullFromCloudAndHydrate(profile);
+  }
+
+  if (profile?.is_admin) {
+    refreshAdminDashboard();
+  }
+}
+
+async function pullFromCloudAndHydrate(profile = getProfile()) {
+  setSyncStatus('syncing', 'Memuat data Cloud...');
+  const res = await pullCloudAppData();
+  if (!res.ok) {
+    setSyncStatus('error', 'Mode Offline Sementara');
+    updateCloudAccountUI();
+    return;
+  }
+
+  const remote = res.data;
+  const remoteHasData = remote && (
+    (Array.isArray(remote.transactions) && remote.transactions.length > 0) ||
+    (Array.isArray(remote.installments) && remote.installments.length > 0) ||
+    (Array.isArray(remote.goals) && remote.goals.length > 0) ||
+    (Array.isArray(remote.routines) && remote.routines.length > 0)
+  );
+  const localHasData = (
+    (Array.isArray(state.transactions) && state.transactions.length > 0) ||
+    (Array.isArray(state.installments) && state.installments.length > 0) ||
+    (Array.isArray(state.goals) && state.goals.length > 0) ||
+    (Array.isArray(state.routines) && state.routines.length > 0)
+  );
+
+  suppressCloudPush = true;
+  try {
+    if (remoteHasData) {
+      state = normalizeState(remote);
+      if (remote.settings && typeof remote.settings === 'object') {
+        if (remote.settings.userName) config.userName = remote.settings.userName;
+        if (remote.settings.monthlyBudget !== undefined) config.monthlyBudget = Number(remote.settings.monthlyBudget) || 0;
+        if (remote.settings.privacyMask !== undefined) config.privacyMask = Boolean(remote.settings.privacyMask);
+      } else if (profile?.full_name && !config.userName) {
+        config.userName = profile.full_name;
+      }
+      config.onboarded = true;
+      config.isSampleMode = false;
+      saveLocalState();
+      saveConfig();
+    } else if (localHasData && window.confirm('Ditemukan catatan keuangan di perangkat ini. Pindahkan (upload) data lokal tersebut ke akun Cloud kamu?')) {
+      if (profile?.full_name && !config.userName) config.userName = profile.full_name;
+      await pushCloudAppDataImmediate(state, {
+        userName: config.userName,
+        monthlyBudget: config.monthlyBudget,
+        privacyMask: config.privacyMask
+      });
+    } else {
+      state = clone(CLEAN_STARTER_STATE);
+      if (profile?.full_name) config.userName = profile.full_name;
+      if (profile?.monthly_budget) config.monthlyBudget = Number(profile.monthly_budget) || 0;
+      config.onboarded = true;
+      config.isSampleMode = false;
+      saveLocalState();
+      saveConfig();
+    }
+  } finally {
+    suppressCloudPush = false;
+  }
+
+  // Sync profile inputs in Settings
+  const pName = document.getElementById('profileNameInput');
+  const pBud = document.getElementById('monthlyBudgetInput');
+  if (pName) pName.value = config.userName || '';
+  if (pBud) pBud.value = config.monthlyBudget > 0 ? config.monthlyBudget : '';
+
+  ensureInitialMonth();
+  renderAll();
+  setSyncStatus('live', 'Cloud Sync ✓');
+  updateCloudAccountUI();
+}
+
+function buildWaDeliveryMessage(codes, planType) {
+  const planLabelMap = {
+    lifetime: 'Lifetime (Selamanya)',
+    yearly: 'Tahunan (365 Hari)',
+    monthly: 'Bulanan (30 Hari)',
+    trial: 'Trial 7 Hari'
+  };
+  const url = `${window.location.origin}${window.location.pathname}`;
+  const codeBlock = codes.join('\n');
+  return `Terima kasih sudah membeli *Duet — Smart Financial Cockpit*! 🎉\n\nBerikut Kode Aktivasi *${planLabelMap[planType] || planType}* kamu:\n\n${codeBlock}\n\n*Cara Aktivasi (cuma 30 detik):*\n1. Buka aplikasi: ${url}\n2. Klik *Daftar Akun* (gunakan emailmu)\n3. Masukkan kode aktivasi di atas\n4. Selesai! Data keuanganmu otomatis tersimpan aman & sinkron di HP maupun laptop.\n\nJika ada kendala, balas pesan ini ya 🙏`;
+}
+
+function renderAdminLicensesTable() {
+  const tbody = document.getElementById('admLicensesTableBody');
+  const filter = document.getElementById('admLicenseFilter')?.value || 'all';
+  if (!tbody) return;
+
+  const list = allAdminLicenses.filter(l => filter === 'all' || l.status === filter);
+  if (list.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:1.5rem; color:var(--text-muted);">Belum ada kode lisensi yang sesuai filter.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = list.map(l => {
+    const statusBadge = l.status === 'unused'
+      ? '<span class="badge badge-cyan">Tersedia</span>'
+      : l.status === 'redeemed'
+        ? '<span class="badge badge-emerald">Terpakai</span>'
+        : '<span class="badge badge-coral">Dicabut</span>';
+    const buyerNote = l.status === 'redeemed' && l.redeemed_email
+      ? `${esc(l.redeemed_email)}${l.note ? `<div style="font-size:0.72rem;color:var(--text-muted);">${esc(l.note)}</div>` : ''}`
+      : esc(l.note || '-');
+    return `
+      <tr>
+        <td class="num" style="font-weight:700; white-space:nowrap;">${esc(l.code)}</td>
+        <td style="text-transform:capitalize;">${esc(l.plan_type)}</td>
+        <td>${statusBadge}</td>
+        <td>${buyerNote}</td>
+        <td style="text-align:right; white-space:nowrap;">
+          <button type="button" class="btn btn-secondary btn-sm" data-adm-copy="${esc(l.code)}" style="margin-right:0.25rem;">Salin</button>
+          <button type="button" class="btn btn-primary btn-sm" data-adm-wa="${esc(l.code)}" data-adm-plan="${esc(l.plan_type)}" style="margin-right:0.25rem;">WA</button>
+          ${l.status !== 'revoked' ? `<button type="button" class="btn btn-danger-ghost btn-sm" data-adm-revoke="${esc(l.code)}">Cabut</button>` : ''}
+        </td>
+      </tr>
+    `;
+  }).join('');
+
+  tbody.querySelectorAll('[data-adm-copy]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      await navigator.clipboard?.writeText(btn.dataset.admCopy).catch(() => {});
+      showToast(`📋 Kode ${btn.dataset.admCopy} disalin!`);
+    });
+  });
+
+  tbody.querySelectorAll('[data-adm-wa]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const msg = buildWaDeliveryMessage([btn.dataset.admWa], btn.dataset.admPlan);
+      await navigator.clipboard?.writeText(msg).catch(() => {});
+      showToast('💬 Pesan WA siap kirim berhasil disalin!');
+    });
+  });
+
+  tbody.querySelectorAll('[data-adm-revoke]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const code = btn.dataset.admRevoke;
+      if (!window.confirm(`Cabut lisensi ${code}? Jika sudah dipakai pembeli, aksesnya akan ikut dinonaktifkan.`)) return;
+      const res = await adminRevokeLicense(code);
+      if (res.ok) {
+        showToast(`Kode ${code} dicabut.`);
+        refreshAdminDashboard();
+      } else {
+        showToast(`⚠️ ${res.error || 'Gagal mencabut kode.'}`);
+      }
+    });
+  });
+}
+
+async function refreshAdminDashboard() {
+  if (!getProfile()?.is_admin) return;
+  const [statsRes, licRes] = await Promise.all([adminGetStats(), adminListLicenses()]);
+  if (statsRes?.ok && statsRes.stats) {
+    document.getElementById('admStatUsers').textContent = String(statsRes.stats.total_users ?? 0);
+    document.getElementById('admStatActive').textContent = String(statsRes.stats.active_paid ?? 0);
+    document.getElementById('admStatUnused').textContent = String(statsRes.stats.unused_licenses ?? 0);
+    document.getElementById('admStatRedeemed').textContent = String(statsRes.stats.redeemed_licenses ?? 0);
+  }
+  if (licRes?.ok) {
+    allAdminLicenses = Array.isArray(licRes.licenses) ? licRes.licenses : [];
+    renderAdminLicensesTable();
+  }
+}
+
+function wireCloudAuthAndAdminUI() {
+  const storeMeta = getStoreMeta();
+  const googleWrap = document.getElementById('authGoogleWrap');
+  if (googleWrap) {
+    googleWrap.style.display = storeMeta.enableGoogleLogin ? 'flex' : 'none';
+  }
+
+  // Auth mode tabs (Masuk vs Daftar)
+  const setAuthMode = (mode) => {
+    authMode = mode;
+    setAuthAlert('authAlertBox', '', '');
+    document.getElementById('authTabLogin').classList.toggle('active', mode === 'login');
+    document.getElementById('authTabRegister').classList.toggle('active', mode === 'register');
+    document.getElementById('authNameWrap').style.display = mode === 'register' ? 'block' : 'none';
+    document.getElementById('authPassWrap').style.display = mode === 'forgot' ? 'none' : 'block';
+    document.getElementById('authPassInput').required = mode !== 'forgot';
+    document.getElementById('authForgotBtn').style.display = mode === 'login' ? 'inline-block' : 'none';
+    document.getElementById('authSubmitBtn').textContent = mode === 'register'
+      ? 'Daftar Akun Duet'
+      : mode === 'forgot'
+        ? 'Kirim Link Reset Password'
+        : 'Masuk ke Duet';
+  };
+
+  document.getElementById('authTabLogin').addEventListener('click', () => setAuthMode('login'));
+  document.getElementById('authTabRegister').addEventListener('click', () => setAuthMode('register'));
+  document.getElementById('authForgotBtn').addEventListener('click', () => setAuthMode('forgot'));
+
+  document.getElementById('authForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const email = document.getElementById('authEmailInput').value.trim();
+    const password = document.getElementById('authPassInput').value;
+    const fullName = document.getElementById('authNameInput').value.trim();
+    const submitBtn = document.getElementById('authSubmitBtn');
+    submitBtn.classList.add('btn-loading');
+    setAuthAlert('authAlertBox', '', '');
+
+    try {
+      if (authMode === 'forgot') {
+        const res = await sendPasswordReset(email);
+        if (!res.ok) setAuthAlert('authAlertBox', 'error', res.error);
+        else setAuthAlert('authAlertBox', 'success', 'Link reset password telah dikirim ke email kamu. Cek kotak masuk atau folder spam.');
+      } else if (authMode === 'register') {
+        const res = await signUpWithEmail(email, password, fullName);
+        if (!res.ok) {
+          setAuthAlert('authAlertBox', 'error', res.error);
+        } else if (res.needsEmailConfirm) {
+          setAuthAlert('authAlertBox', 'success', 'Pendaftaran berhasil! Silakan klik link konfirmasi di email kamu, lalu masuk kembali.');
+          setAuthMode('login');
+        } else {
+          await applyCloudGateState(res.session, res.profile);
+        }
+      } else {
+        const res = await signInWithEmail(email, password);
+        if (!res.ok) {
+          setAuthAlert('authAlertBox', 'error', res.error);
+        } else {
+          await applyCloudGateState(res.session, res.profile);
+        }
+      }
+    } finally {
+      submitBtn.classList.remove('btn-loading');
+    }
+  });
+
+  document.getElementById('authGoogleBtn')?.addEventListener('click', async () => {
+    const res = await signInWithGoogle();
+    if (!res.ok) setAuthAlert('authAlertBox', 'error', res.error);
+  });
+
+  // License Gate Form
+  document.getElementById('licenseForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const code = document.getElementById('licenseCodeInput').value.trim().toUpperCase();
+    const btn = document.getElementById('licenseSubmitBtn');
+    btn.classList.add('btn-loading');
+    setAuthAlert('licenseAlertBox', '', '');
+
+    try {
+      const res = await redeemLicenseCode(code);
+      if (!res.ok) {
+        setAuthAlert('licenseAlertBox', 'error', res.error);
+      } else {
+        showToast('🎉 Lisensi berhasil diaktifkan! Selamat menggunakan Duet.');
+        document.getElementById('licenseCodeInput').value = '';
+        await applyCloudGateState(getSession(), res.profile);
+      }
+    } finally {
+      btn.classList.remove('btn-loading');
+    }
+  });
+
+  document.getElementById('licenseRecheckBtn').addEventListener('click', async () => {
+    setAuthAlert('licenseAlertBox', '', '');
+    const p = await fetchProfile();
+    await applyCloudGateState(getSession(), p);
+    if (!isLicenseActive(p)) {
+      setAuthAlert('licenseAlertBox', 'error', 'Lisensi belum aktif untuk akun ini.');
+    }
+  });
+
+  const handleSignOut = async () => {
+    if (!window.confirm('Keluar dari akun Duet di perangkat ini? (Data kamu tetap aman tersimpan di Cloud)')) return;
+    await signOutCloud();
+    activeSyncedUid = null;
+    suppressCloudPush = true;
+    try {
+      state = clone(CLEAN_STARTER_STATE);
+      config.userName = '';
+      config.monthlyBudget = 0;
+      localStorage.removeItem(STORAGE_STATE_KEY);
+      idbSet(STORAGE_STATE_KEY, clone(CLEAN_STARTER_STATE));
+    } finally {
+      suppressCloudPush = false;
+    }
+    renderAll();
+    applyCloudGateState(null, null);
+    showToast('Kamu telah keluar dari akun.');
+  };
+
+  document.getElementById('licenseSignOutBtn').addEventListener('click', handleSignOut);
+  document.getElementById('cloudSignOutBtn').addEventListener('click', handleSignOut);
+
+  document.getElementById('cloudSyncNowBtn').addEventListener('click', async () => {
+    setSyncStatus('syncing', 'Menyinkronkan Cloud...');
+    const res = await pushCloudAppDataImmediate(state, {
+      userName: config.userName,
+      monthlyBudget: config.monthlyBudget,
+      privacyMask: config.privacyMask
+    });
+    if (res.ok) {
+      setSyncStatus('live', 'Cloud Sync ✓');
+      updateCloudAccountUI();
+      showToast('✓ Data berhasil disinkronkan ke Cloud!');
+    } else {
+      setSyncStatus('error', 'Gagal Sync Cloud');
+      showToast(`⚠️ ${res.error || 'Gagal menyinkronkan ke Cloud.'}`);
+    }
+  });
+
+  document.getElementById('openAdminFromSettingsBtn').addEventListener('click', () => {
+    switchView('admin');
+    refreshAdminDashboard();
+  });
+
+  // Admin Panel Events
+  document.getElementById('navBtnAdmin')?.addEventListener('click', () => refreshAdminDashboard());
+  document.getElementById('admRefreshBtn').addEventListener('click', () => refreshAdminDashboard());
+  document.getElementById('admLicenseFilter').addEventListener('change', () => renderAdminLicensesTable());
+
+  document.getElementById('admGenerateForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const plan = document.getElementById('admPlanSelect').value;
+    const count = Number(document.getElementById('admCountSelect').value) || 1;
+    const note = document.getElementById('admNoteInput').value.trim();
+    const btn = document.getElementById('admGenerateBtn');
+    btn.classList.add('btn-loading');
+
+    try {
+      const res = await adminGenerateLicenses({ count, plan, note });
+      if (!res.ok) {
+        showToast(`⚠️ ${res.error || 'Gagal membuat kode lisensi.'}`);
+        return;
+      }
+      lastGeneratedCodes = Array.isArray(res.codes) ? res.codes : [];
+      lastGeneratedPlan = plan;
+      document.getElementById('admGeneratedList').textContent = lastGeneratedCodes.join('\n');
+      document.getElementById('admGeneratedBox').classList.add('show');
+      document.getElementById('admNoteInput').value = '';
+      showToast(`🎉 ${lastGeneratedCodes.length} kode lisensi berhasil dibuat!`);
+      refreshAdminDashboard();
+    } finally {
+      btn.classList.remove('btn-loading');
+    }
+  });
+
+  document.getElementById('admCopyCodesBtn').addEventListener('click', async () => {
+    if (!lastGeneratedCodes.length) return;
+    await navigator.clipboard?.writeText(lastGeneratedCodes.join('\n')).catch(() => {});
+    showToast('📋 Semua kode lisensi berhasil disalin!');
+  });
+
+  document.getElementById('admCopyWaTemplateBtn').addEventListener('click', async () => {
+    if (!lastGeneratedCodes.length) return;
+    const msg = buildWaDeliveryMessage(lastGeneratedCodes, lastGeneratedPlan);
+    await navigator.clipboard?.writeText(msg).catch(() => {});
+    showToast('💬 Pesan WhatsApp siap kirim berhasil disalin!');
   });
 }
 

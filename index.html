@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Duet — Smart Financial Cockpit, Aset &amp; Manajemen Cicilan</title>
-  <meta name="description" content="Duet — Aplikasi Web &amp; PWA Smart Financial Cockpit: pencatat keuangan bulanan, dana ketenangan, tabungan, investasi, dan manajemen cicilan terhubung ke Google Sheets milikmu sendiri." />
+  <meta name="description" content="Duet — Aplikasi Web &amp; PWA Smart Financial Cockpit: pencatat keuangan bulanan, dana ketenangan, tabungan, investasi, dan manajemen cicilan dengan sinkronisasi Cloud otomatis." />
   <meta name="theme-color" content="#0a1014" id="metaThemeColor" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -19,6 +19,8 @@
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 
   <link rel="stylesheet" href="./assets/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.min.js" defer></script>
+  <script src="./assets/config.js"></script>
 </head>
 <body>
   <!-- MOBILE STICKY TOPBAR (HP & PWA) -->
@@ -86,6 +88,11 @@
           <button type="button" class="nav-item" data-view="settings" id="navBtnSettings">
             <span class="nav-item-left"><span>⚙️</span><span>Pengaturan &amp; Backup</span></span>
             <span class="nav-badge" id="navBadgeSyncMode">Aman</span>
+          </button>
+
+          <button type="button" class="nav-item" data-view="admin" id="navBtnAdmin" style="display:none;">
+            <span class="nav-item-left"><span>👑</span><span>Panel Penjual</span></span>
+            <span class="nav-badge warn">Admin</span>
           </button>
         </nav>
 
@@ -536,6 +543,41 @@
            VIEW 5: PENGATURAN, PROFIL, KEAMANAN & BACKUP (STANDALONE FRIENDLY)
            ================================================================== -->
       <section id="view-settings" class="view-section" aria-label="Pengaturan, Profil, dan Backup">
+        <!-- CARD 0: AKUN & SINKRONISASI CLOUD (SUPABASE) -->
+        <div class="card" id="cloudAccountCard" style="display:flex; flex-direction:column; gap:0.8rem;">
+          <div style="display:flex; flex-wrap:wrap; align-items:flex-start; justify-content:space-between; gap:0.75rem;">
+            <div>
+              <span class="badge badge-neutral" id="cloudPlanBadge">Mode Lokal</span>
+              <h2 class="card-title" style="margin-top:0.45rem; font-size:1.05rem;">☁️ Akun &amp; Sinkronisasi Cloud</h2>
+              <p class="card-subtitle" id="cloudAccountSubtitle">
+                Hubungkan Duet ke project Supabase milikmu (lihat <code>SUPABASE_SETUP.md</code>) untuk mengaktifkan Login, Kode Lisensi &amp; Sync otomatis HP ↔ PC.
+              </p>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:0.5rem;" id="cloudAccountActions">
+              <button type="button" id="openAdminFromSettingsBtn" class="btn btn-amber btn-sm" style="display:none;">
+                👑 Panel Penjual
+              </button>
+              <button type="button" id="cloudSyncNowBtn" class="btn btn-secondary btn-sm" style="display:none;">
+                🔄 Sinkron Sekarang
+              </button>
+              <button type="button" id="cloudSignOutBtn" class="btn btn-danger-ghost btn-sm" style="display:none;">
+                Keluar Akun
+              </button>
+            </div>
+          </div>
+
+          <div class="account-pill-bar" id="cloudAccountDetailBar" style="display:none;">
+            <div>
+              <div style="font-size:0.74rem; color:var(--text-muted);">Masuk sebagai</div>
+              <div style="font-size:0.88rem; font-weight:700;" id="cloudUserEmailText">-</div>
+            </div>
+            <div style="text-align:right;">
+              <div style="font-size:0.74rem; color:var(--text-muted);">Status Sinkronisasi</div>
+              <div class="num" style="font-size:0.8rem; font-weight:700; color:var(--emerald);" id="cloudLastSyncText">Belum sync</div>
+            </div>
+          </div>
+        </div>
+
         <div class="cockpit-grid-main">
           <!-- CARD 1: PROFIL, TARGET ANGGARAN & KUNCI PIN APLIKASI -->
           <div class="card" style="display:flex; flex-direction:column; gap:0.95rem;">
@@ -693,6 +735,120 @@
             </div>
           </div>
         </details>
+      </section>
+
+      <!-- ==================================================================
+           VIEW 6: PANEL PENJUAL / ADMIN LISENSI (HANYA MUNCUL UNTUK ADMIN)
+           ================================================================== -->
+      <section id="view-admin" class="view-section" aria-label="Panel Penjual dan Manajemen Lisensi">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label"><span>👥 Total Pengguna</span><span class="badge badge-neutral">Akun</span></div>
+            <div class="kpi-value num" id="admStatUsers">0</div>
+            <div class="kpi-foot">Seluruh akun terdaftar</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>💎 Pembeli Aktif</span><span class="badge badge-emerald">Berbayar</span></div>
+            <div class="kpi-value num" id="admStatActive" style="color:var(--emerald);">0</div>
+            <div class="kpi-foot">Lisensi sedang aktif</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>🎟️ Kode Tersedia</span><span class="badge badge-cyan">Siap Jual</span></div>
+            <div class="kpi-value num" id="admStatUnused" style="color:var(--cyan);">0</div>
+            <div class="kpi-foot">Belum digunakan pembeli</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>✅ Kode Terpakai</span><span class="badge badge-amber">Aktif</span></div>
+            <div class="kpi-value num" id="admStatRedeemed" style="color:var(--amber);">0</div>
+            <div class="kpi-foot">Sudah diaktifkan pembeli</div>
+          </div>
+        </div>
+
+        <!-- Generator Kode Lisensi -->
+        <div class="card" style="display:flex; flex-direction:column; gap:0.95rem;">
+          <div class="card-header" style="margin-bottom:0;">
+            <div>
+              <h2 class="card-title">⚡ Buat Kode Lisensi Baru</h2>
+              <p class="card-subtitle">Kirim kode ini ke pembeli setelah pembayaran (via WhatsApp / Lynk.id / Mayar)</p>
+            </div>
+            <button type="button" id="admRefreshBtn" class="btn btn-secondary btn-sm">🔄 Refresh</button>
+          </div>
+
+          <form id="admGenerateForm" class="form-grid">
+            <div class="form-row-2">
+              <div>
+                <label class="field-label" for="admPlanSelect">Paket Lisensi</label>
+                <select id="admPlanSelect" class="select-control field-full">
+                  <option value="lifetime">💎 Lifetime (Sekali Bayar Selamanya)</option>
+                  <option value="yearly">📅 Tahunan (365 Hari)</option>
+                  <option value="monthly">🗓️ Bulanan (30 Hari)</option>
+                  <option value="trial">🧪 Trial (7 Hari)</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="admCountSelect">Jumlah Kode</label>
+                <select id="admCountSelect" class="select-control field-full">
+                  <option value="1">1 Kode</option>
+                  <option value="5">5 Kode</option>
+                  <option value="10">10 Kode</option>
+                  <option value="25">25 Kode</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-row-2">
+              <div>
+                <label class="field-label" for="admNoteInput">Catatan / Nama Pembeli (Opsional)</label>
+                <input type="text" id="admNoteInput" class="input-control field-full" placeholder="Contoh: Order Lynk.id #104 / Batch Promo" />
+              </div>
+              <div style="display:flex; align-items:flex-end;">
+                <button type="submit" id="admGenerateBtn" class="btn btn-primary field-full">⚡ Buat Kode Lisensi</button>
+              </div>
+            </div>
+          </form>
+
+          <div class="generated-codes-box" id="admGeneratedBox">
+            <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.5rem;">
+              <strong style="font-size:0.84rem; color:var(--emerald);">✓ Kode berhasil dibuat — siap dikirim ke pembeli:</strong>
+              <div style="display:flex; gap:0.45rem; flex-wrap:wrap;">
+                <button type="button" id="admCopyCodesBtn" class="btn btn-secondary btn-sm">📋 Salin Kode</button>
+                <button type="button" id="admCopyWaTemplateBtn" class="btn btn-primary btn-sm">💬 Salin Pesan WA</button>
+              </div>
+            </div>
+            <pre class="generated-codes-list" id="admGeneratedList"></pre>
+          </div>
+        </div>
+
+        <!-- Daftar Semua Kode Lisensi -->
+        <div class="card">
+          <div class="filter-bar">
+            <div class="filter-group">
+              <strong style="font-size:0.9rem;">Daftar Kode Lisensi</strong>
+              <select id="admLicenseFilter" class="select-control" aria-label="Filter status lisensi">
+                <option value="all">Semua Status</option>
+                <option value="unused">Tersedia (Belum Dipakai)</option>
+                <option value="redeemed">Terpakai</option>
+                <option value="revoked">Dicabut</option>
+              </select>
+            </div>
+          </div>
+          <div class="tx-table-wrap">
+            <table class="tx-table">
+              <thead>
+                <tr>
+                  <th>Kode Lisensi</th>
+                  <th>Paket</th>
+                  <th>Status</th>
+                  <th>Catatan / Pembeli</th>
+                  <th style="text-align:right;">Aksi</th>
+                </tr>
+              </thead>
+              <tbody id="admLicensesTableBody">
+                <tr><td colspan="5" style="text-align:center; padding:1.5rem; color:var(--text-muted);">Belum ada data lisensi.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       </section>
     </main>
   </div>
@@ -1069,6 +1225,110 @@
                placeholder="Masukkan PIN..." style="text-align:center; font-size:1.15rem; letter-spacing:0.2em;" required />
         <button type="submit" class="btn btn-primary field-full">Buka Aplikasi</button>
       </form>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       CLOUD AUTH GATE OVERLAY (LOGIN / DAFTAR / LUPA PASSWORD / GOOGLE)
+       Aktif otomatis saat assets/config.js diisi URL & Anon Key Supabase
+       ======================================================================== -->
+  <div class="auth-gate-overlay" id="authGateOverlay" role="dialog" aria-modal="true" aria-labelledby="authGateTitle">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-logo" style="width:46px; height:46px; border-radius:13px;"><img src="./assets/icon-192.png" alt="Duet" /></div>
+        <div>
+          <h2 id="authGateTitle" style="margin:0; font-size:1.2rem; font-weight:800;">Duet</h2>
+          <div style="font-size:0.78rem; color:var(--text-secondary);">Smart Financial Cockpit • Sinkron HP &amp; PC</div>
+        </div>
+      </div>
+
+      <div class="auth-tabs" role="tablist">
+        <button type="button" class="auth-tab-btn active" id="authTabLogin" data-auth-mode="login">Masuk</button>
+        <button type="button" class="auth-tab-btn" id="authTabRegister" data-auth-mode="register">Daftar Akun</button>
+      </div>
+
+      <div class="auth-alert" id="authAlertBox" role="alert"></div>
+
+      <form id="authForm" class="form-grid" style="gap:0.75rem;">
+        <div id="authNameWrap" style="display:none;">
+          <label class="field-label" for="authNameInput">Nama Panggilan</label>
+          <input type="text" id="authNameInput" class="input-control field-full" placeholder="Contoh: Budi, Sari..." autocomplete="name" />
+        </div>
+
+        <div>
+          <label class="field-label" for="authEmailInput">Email</label>
+          <input type="email" id="authEmailInput" class="input-control field-full" placeholder="nama@email.com" required autocomplete="email" />
+        </div>
+
+        <div id="authPassWrap">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <label class="field-label" for="authPassInput" style="margin:0;">Password</label>
+            <button type="button" class="auth-link-btn" id="authForgotBtn">Lupa password?</button>
+          </div>
+          <input type="password" id="authPassInput" class="input-control field-full" placeholder="Minimal 6 karakter" required minlength="6" autocomplete="current-password" style="margin-top:0.25rem;" />
+        </div>
+
+        <button type="submit" id="authSubmitBtn" class="btn btn-primary field-full" style="padding:0.72rem 1rem;">
+          Masuk ke Duet
+        </button>
+      </form>
+
+      <div id="authGoogleWrap" style="display:none; flex-direction:column; gap:0.75rem;">
+        <div class="auth-divider">atau</div>
+        <button type="button" id="authGoogleBtn" class="btn btn-secondary field-full" style="padding:0.68rem 1rem;">
+          🌐 Lanjutkan dengan Google
+        </button>
+      </div>
+
+      <div style="font-size:0.73rem; color:var(--text-muted); text-align:center; line-height:1.45;">
+        🔒 Data keuanganmu tersimpan aman &amp; terenkripsi. Hanya kamu yang bisa mengakses catatan pribadimu.
+      </div>
+    </div>
+  </div>
+
+  <!-- ========================================================================
+       LICENSE ACTIVATION GATE OVERLAY (PEMBAYARAN / KODE AKTIVASI)
+       ======================================================================== -->
+  <div class="auth-gate-overlay" id="licenseGateOverlay" role="dialog" aria-modal="true" aria-labelledby="licenseGateTitle">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-logo" style="width:46px; height:46px; border-radius:13px;"><img src="./assets/icon-192.png" alt="Duet" /></div>
+        <div>
+          <h2 id="licenseGateTitle" style="margin:0; font-size:1.12rem; font-weight:800;">Aktivasi Lisensi Duet 🎟️</h2>
+          <div style="font-size:0.77rem; color:var(--text-secondary);">Masuk sebagai <strong id="licUserEmail">-</strong></div>
+        </div>
+      </div>
+
+      <p style="margin:0; font-size:0.81rem; color:var(--text-secondary); line-height:1.5;">
+        Masukkan <strong>Kode Aktivasi</strong> yang kamu dapatkan setelah pembelian untuk membuka akses penuh &amp; sinkronisasi cloud otomatis di HP maupun laptop.
+      </p>
+
+      <div class="auth-alert" id="licenseAlertBox" role="alert"></div>
+
+      <form id="licenseForm" class="form-grid" style="gap:0.75rem;">
+        <div>
+          <label class="field-label" for="licenseCodeInput">Kode Lisensi</label>
+          <input type="text" id="licenseCodeInput" class="input-control field-full license-code-input"
+                 placeholder="DUET-XXXX-XXXX-XXXX" required autocomplete="off" spellcheck="false" />
+        </div>
+        <button type="submit" id="licenseSubmitBtn" class="btn btn-primary field-full" style="padding:0.74rem 1rem;">
+          ✓ Aktifkan Akses Sekarang
+        </button>
+      </form>
+
+      <div id="licenseBuyLinks" style="display:flex; flex-direction:column; gap:0.5rem;">
+        <a href="#" id="licenseBuyBtn" target="_blank" rel="noopener noreferrer" class="btn btn-amber field-full" style="text-decoration:none; display:none;">
+          🛒 Belum Punya Kode? Beli Lisensi
+        </a>
+        <a href="#" id="licenseWaBtn" target="_blank" rel="noopener noreferrer" class="btn btn-secondary field-full" style="text-decoration:none; display:none;">
+          💬 Hubungi Admin via WhatsApp
+        </a>
+      </div>
+
+      <div style="display:flex; justify-content:space-between; align-items:center; padding-top:0.35rem; border-top:1px solid var(--border-subtle);">
+        <button type="button" class="auth-link-btn" id="licenseRecheckBtn">↻ Cek Ulang Status</button>
+        <button type="button" class="auth-link-btn" id="licenseSignOutBtn" style="color:var(--coral);">Keluar Akun</button>
+      </div>
     </div>
   </div>
 
