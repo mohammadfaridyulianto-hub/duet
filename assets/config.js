@@ -13,8 +13,8 @@
  * agar tetap bisa diuji coba sebelum server Supabase disambungkan.
  */
 window.DUET_CLOUD_CONFIG = {
-  supabaseUrl: '',
-  supabaseAnonKey: '',
+  supabaseUrl: 'https://tihziqrxanskppnxlbzx.supabase.co',
+  supabaseAnonKey: 'sb_publishable_OeHM8uUJKHnMkgD2UP0lzQ_wTiDyRld',
 
   // Opsional: Tombol di layar aktivasi lisensi untuk pembeli baru
   appName: 'Duet',

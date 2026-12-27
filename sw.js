@@ -1,4 +1,4 @@
-const CACHE_NAME = 'duet-app-v5';
+const CACHE_NAME = 'duet-app-v6';
 const APP_SHELL = [
   './',
   './index.html',
